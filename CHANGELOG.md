@@ -7,6 +7,8 @@ GitHub Release (see [Releases](CONTRIBUTING.md#releases)).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 ### Added
 
 - **Sort, hide and reorder result columns** in every results grid (MySQL, Athena, DynamoDB and
@@ -143,7 +145,8 @@ GitHub Release (see [Releases](CONTRIBUTING.md#releases)).
 - MySQL results no longer show as read only in reopened tabs, with `ORDER BY a, b DESC`, with
   names in a different letter case or with `db.table` names.
 
-[Unreleased]: https://github.com/likeratel/ratelquery/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/likeratel/ratelquery/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/likeratel/ratelquery/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/likeratel/ratelquery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/likeratel/ratelquery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/likeratel/ratelquery/compare/v0.3.0...v0.4.0
