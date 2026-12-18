@@ -213,6 +213,13 @@ pub enum DynamoExportFormat {
 pub struct DynamoExportOptions {
     pub format: DynamoExportFormat,
     pub path: String,
+    /// Top-level attributes written first, in this order (the grid's columns on screen); the
+    /// rest follow in the usual order. Items lacking one leave it out.
+    #[serde(default)]
+    pub order: Option<Vec<String>>,
+    /// Top-level attributes left out (the grid's hidden columns).
+    #[serde(default)]
+    pub exclude: Option<Vec<String>>,
 }
 
 #[cfg(test)]

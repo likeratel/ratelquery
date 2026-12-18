@@ -1,3 +1,4 @@
+import { Check } from "lucide-react"
 import {
   useEffect,
   useId,
@@ -25,6 +26,10 @@ export interface MenuItem {
   shortcut?: string
   /** Draws a divider above the item. */
   separatorBefore?: boolean
+  /** Makes the item a checkbox (`menuitemcheckbox`) with a check mark when true. */
+  checked?: boolean
+  /** Leaves the menu open after the item is chosen, for checkboxes toggled one after another. */
+  keepOpen?: boolean
   onSelect: () => void
 }
 
@@ -54,10 +59,18 @@ interface MenuProps {
    * window, and also closes when anything scrolls or the window resizes.
    */
   position?: Point
+  /**
+   * Whether a menu at `position` closes when something outside it scrolls (default true).
+   * Off for menus that stay open while their choices change what is behind them.
+   */
+  closeOnScroll?: boolean
 }
 
 /** Items reachable with the arrow keys, in document order. */
-const NAVIGABLE = "[role=menuitem]:not(:disabled), [role=menuitemradio]"
+const NAVIGABLE =
+  "[role=menuitem]:not(:disabled), [role=menuitemcheckbox]:not(:disabled), [role=menuitemradio]"
+/** Items that take focus when the menu opens. */
+const FIRST_FOCUS = "[role=menuitem]:not(:disabled), [role=menuitemcheckbox]:not(:disabled)"
 
 function ChoiceRow({ choice }: { choice: MenuChoice }) {
   const labelId = useId()
@@ -94,12 +107,13 @@ export function Menu({
   choice,
   itemsLabel,
   position,
+  closeOnScroll = true,
 }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null)
-  const placed = usePlacement(ref, position, onClose)
+  const placed = usePlacement(ref, position, onClose, closeOnScroll)
 
   useEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus()
+    ref.current?.querySelector<HTMLButtonElement>(FIRST_FOCUS)?.focus()
     const onPointerDown = (event: PointerEvent) => {
       if (closesMenu(event.target, ref.current, triggerRef?.current ?? null)) onClose()
     }
@@ -142,22 +156,29 @@ export function Menu({
 }
 
 function MenuRow({ item, onClose }: { item: MenuItem; onClose: () => void }) {
+  const checkbox = item.checked !== undefined
   return (
     <>
       {item.separatorBefore && <div role="separator" className="ui-menu__separator" />}
       <button
         type="button"
-        role="menuitem"
+        role={checkbox ? "menuitemcheckbox" : "menuitem"}
+        aria-checked={checkbox ? item.checked : undefined}
         className="ui-menu__item"
         data-tone={item.tone ?? "default"}
         data-hint={item.hint ? "" : undefined}
         disabled={item.disabled}
         title={item.title}
         onClick={() => {
-          onClose()
+          if (!item.keepOpen) onClose()
           item.onSelect()
         }}
       >
+        {checkbox && (
+          <span className="ui-menu__check" aria-hidden="true">
+            {item.checked && <Check size={12} strokeWidth={2.4} />}
+          </span>
+        )}
         {item.icon}
         {item.hint ? (
           <span className="ui-menu__text">
@@ -175,12 +196,14 @@ function MenuRow({ item, onClose }: { item: MenuItem; onClose: () => void }) {
 
 /**
  * Keeps a menu opened at `position` inside the viewport, measured before paint. Scrolling or
- * resizing would leave it pointing at the wrong place, so either closes it.
+ * resizing would leave it pointing at the wrong place, so either closes it; with
+ * `closeOnScroll` off, scrolling leaves it where it is.
  */
 function usePlacement(
   ref: RefObject<HTMLDivElement | null>,
   position: Point | undefined,
   onClose: () => void,
+  closeOnScroll: boolean,
 ): Point | undefined {
   const [placed, setPlaced] = useState(position)
   useLayoutEffect(() => {
@@ -197,12 +220,17 @@ function usePlacement(
   }, [ref, position])
   useEffect(() => {
     if (!position) return
-    window.addEventListener("scroll", onClose, true)
+    // Scrolling a long menu's own list leaves it where it is.
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && ref.current?.contains(event.target)) return
+      onClose()
+    }
+    if (closeOnScroll) window.addEventListener("scroll", onScroll, true)
     window.addEventListener("resize", onClose)
     return () => {
-      window.removeEventListener("scroll", onClose, true)
+      window.removeEventListener("scroll", onScroll, true)
       window.removeEventListener("resize", onClose)
     }
-  }, [position, onClose])
+  }, [ref, position, onClose, closeOnScroll])
   return position ? placed : undefined
 }

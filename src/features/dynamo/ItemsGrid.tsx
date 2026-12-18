@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from "react"
-import { ResultGrid, type GridSelection } from "../../components/grid/ResultGrid"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { ResultGrid, type GridLayout, type GridSelection } from "../../components/grid/ResultGrid"
 import type { KeySchema, Page } from "../../lib/dynamo"
 import {
   changesUnder,
@@ -9,8 +9,10 @@ import {
   type DynamoEdits,
 } from "../../lib/dynamoEdits"
 import { columnInfos, itemCells, itemColumns } from "../../lib/dynamoView"
+import { exportViewOf, itemExportLayout } from "../../lib/exportScopes"
 import type { DisplayRow } from "../../lib/gridEdits"
 import type { Cell } from "../../lib/mysql"
+import type { ItemsExportView } from "./DynamoExportMenu"
 
 const MISSING: Cell = { t: "str", v: "" }
 const EMPTY_PLACEHOLDER = () => ""
@@ -21,7 +23,12 @@ interface ItemsGridProps {
   page: Page
   schema: KeySchema | null
   selected: number | null
-  /** Changes whenever a new page arrives, so column widths are re-measured. */
+  /**
+   * Identity of the grid within its tab (`${tabId}:...`): pages with the same attribute names
+   * keep the column widths, order and hidden columns the user chose.
+   */
+  gridKey: string
+  /** Changes whenever a new page arrives, so the grid remounts unsorted. */
   runKey: string
   /** Pending inline edits; their values are shown in place and marked as changed. */
   edits: DynamoEdits
@@ -32,6 +39,8 @@ interface ItemsGridProps {
   onCommit: (index: number, attribute: string, text: string) => string | null
   /** Double-click or Enter on a cell that only the JSON item editor can change. */
   onOpenEditor: (index: number) => void
+  /** Reports the attributes and sort on screen for the export; null once the grid is gone. */
+  onExportViewChange?: (view: ItemsExportView | null) => void
 }
 
 /**
@@ -39,8 +48,8 @@ interface ItemsGridProps {
  * missing) are edited in place; the rest open the item editor.
  */
 export function ItemsGrid(props: ItemsGridProps) {
-  const { page, schema, selected, runKey, edits, editable, onSelect, onCommit, onOpenEditor } =
-    props
+  const { page, schema, selected, gridKey, runKey, edits, editable } = props
+  const { onSelect, onCommit, onOpenEditor, onExportViewChange } = props
   const [col, setCol] = useState(0)
   const columns = useMemo(() => itemColumns(page.items, schema), [page.items, schema])
   const infos = useMemo(() => columnInfos(columns), [columns])
@@ -78,6 +87,20 @@ export function ItemsGrid(props: ItemsGridProps) {
     [columns, page.items],
   )
   const openEditor = useCallback(({ row }: GridSelection) => onOpenEditor(row), [onOpenEditor])
+  // A stable value: the grid scrolls to the selection whenever it changes, which would undo
+  // the jump to the top that a new sort makes.
+  const lastCol = infos.length - 1
+  const selection = useMemo(
+    () => (selected !== null ? { row: selected, col: Math.min(col, lastCol) } : null),
+    [selected, col, lastCol],
+  )
+  const [layout, setLayout] = useState<GridLayout | null>(null)
+  useEffect(() => {
+    if (!layout || !onExportViewChange) return
+    const names = columns.map((column) => column.name)
+    onExportViewChange({ ...exportViewOf(layout), layout: itemExportLayout(names, layout) })
+  }, [layout, columns, onExportViewChange])
+  useEffect(() => () => onExportViewChange?.(null), [onExportViewChange])
   const commit = useCallback(
     (row: DisplayRow, col: number, text: string) =>
       row.ref.kind === "existing"
@@ -89,11 +112,14 @@ export function ItemsGrid(props: ItemsGridProps) {
   return (
     <ResultGrid
       key={`${runKey}:${infos.length}`}
+      widthKey={gridKey}
+      resultKey={runKey}
+      onLayoutChange={setLayout}
       columns={infos}
       sourceRows={sourceRows}
       rows={rows}
       editable={editable}
-      selection={selected !== null ? { row: selected, col: Math.min(col, infos.length - 1) } : null}
+      selection={selection}
       onSelect={select}
       onCommit={editable ? commit : undefined}
       canEditCell={canEditCell}

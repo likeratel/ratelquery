@@ -17,6 +17,14 @@ import {
   type PlainValue,
   type Result,
 } from "./dynamoJson"
+import {
+  buildFilter,
+  conditionAttributes,
+  wireValueText,
+  type FilterCondition,
+  type FilterMode,
+  type FilterParts,
+} from "./dynamoFilter"
 
 export type DynamoMode = "scan" | "query"
 export type RangeOp = RangeCondition["op"]
@@ -40,10 +48,15 @@ export interface DynamoForm {
   rangeOp: RangeOp | ""
   rangeValue: string
   rangeTo: string
+  /** Which filter input the request uses; the other one keeps its text. */
+  filterMode: FilterMode
+  /** Filter builder rows, joined with AND. */
+  conditions: readonly FilterCondition[]
+  /** Advanced mode: raw filter expression. */
   filter: string
-  /** One `#name = attribute` per line. */
+  /** Advanced mode: one `#name = attribute` per line. */
   names: string
-  /** One `:value = JSON` per line. */
+  /** Advanced mode: one `:value = JSON` per line. */
   values: string
   limit: string
   scanForward: boolean
@@ -58,6 +71,8 @@ export const EMPTY_FORM: DynamoForm = {
   rangeOp: "",
   rangeValue: "",
   rangeTo: "",
+  filterMode: "builder",
+  conditions: [],
   filter: "",
   names: "",
   values: "",
@@ -72,6 +87,12 @@ const fail = <T>(error: string): Result<T> => ({ ok: false, error })
 export function indexKeySchema(description: TableDescription, index: string): KeySchema | null {
   if (index === "") return description.keySchema
   return description.indexes.find((i) => i.name === index)?.keySchema ?? null
+}
+
+/** Why a typed string value deserves a second look: leading or trailing spaces are kept. */
+export function edgeSpaceWarning(text: string, type: KeyType | "BOOL"): string | null {
+  if (type !== "S" || text.trim() === "" || text === text.trim()) return null
+  return "Starts or ends with a space; spaces are part of the value"
 }
 
 /** Converts the text typed for a key attribute into a wire value of the key's type. */
@@ -171,19 +192,27 @@ interface CommonParts {
   limit: number
 }
 
-function commonParts(form: DynamoForm, defaultLimit?: number): Result<CommonParts> {
+/** Filter, names and values from the builder or from the advanced fields. */
+function filterParts(form: DynamoForm): Result<FilterParts> {
+  if (form.filterMode === "builder") return buildFilter(form.conditions)
   const names = parseNames(form.names)
   if (!names.ok) return names
   const values = parseValues(form.values)
   if (!values.ok) return values
+  return ok({ filter: form.filter.trim(), names: names.value, values: values.value })
+}
+
+function commonParts(form: DynamoForm, defaultLimit?: number): Result<CommonParts> {
+  const parts = filterParts(form)
+  if (!parts.ok) return parts
+  const { filter, names, values } = parts.value
   const limit = parseLimit(form.limit, defaultLimit)
   if (!limit.ok) return limit
-  const filter = form.filter.trim()
   return ok({
     ...(form.index ? { index: form.index } : {}),
     ...(filter ? { filter } : {}),
-    ...(Object.keys(names.value).length > 0 ? { names: names.value } : {}),
-    ...(Object.keys(values.value).length > 0 ? { values: values.value } : {}),
+    ...(Object.keys(names).length > 0 ? { names } : {}),
+    ...(Object.keys(values).length > 0 ? { values } : {}),
     limit: limit.value,
   })
 }
@@ -204,6 +233,22 @@ function rangeCondition(form: DynamoForm, schema: KeySchema): Result<RangeCondit
   return ok({ op: "between", from: value.value, to: to.value })
 }
 
+/**
+ * A Query's filter can't use the key attributes; DynamoDB rejects it. Checked for builder rows,
+ * which name attributes directly, so the message can point to the Key row instead.
+ */
+function keyAttributeInFilter(form: DynamoForm, schema: KeySchema): string | null {
+  if (form.filterMode !== "builder") return null
+  const used = new Set(conditionAttributes(form.conditions))
+  if (used.has(schema.hash.name)) {
+    return `${schema.hash.name} is the partition key; set it in the Key row`
+  }
+  if (schema.range && used.has(schema.range.name)) {
+    return `${schema.range.name} is the sort key; set it in the Key row`
+  }
+  return null
+}
+
 export interface BuildRequestInput {
   table: string
   mode: DynamoMode
@@ -217,12 +262,17 @@ export interface BuildRequestInput {
 /** Validates the form and builds the first-page request (no start key). */
 export function buildDynamoRequest(input: BuildRequestInput): Result<DynamoExportRequest> {
   const { table, mode, form, description, defaultLimit } = input
-  const common = commonParts(form, defaultLimit)
-  if (!common.ok) return common
-  if (mode === "scan") return ok({ scan: { table, ...common.value } })
+  if (mode === "scan") {
+    const common = commonParts(form, defaultLimit)
+    return common.ok ? ok({ scan: { table, ...common.value } }) : common
+  }
   if (!description) return fail("Table details are still loading; try again in a moment")
   const schema = indexKeySchema(description, form.index)
   if (!schema) return fail(`Index ${form.index} doesn't exist on ${table}`)
+  const keyFilter = keyAttributeInFilter(form, schema)
+  if (keyFilter) return fail(keyFilter)
+  const common = commonParts(form, defaultLimit)
+  if (!common.ok) return common
   const hash = keyValueToWire(form.hash, schema.hash.type, `partition key ${schema.hash.name}`)
   if (!hash.ok) return hash
   const range = rangeCondition(form, schema)
@@ -232,7 +282,8 @@ export function buildDynamoRequest(input: BuildRequestInput): Result<DynamoExpor
     ...common.value,
     hash: hash.value,
     ...(range.value ? { range: range.value } : {}),
-    ...(form.scanForward ? {} : { scanForward: false }),
+    // The order toggle only shows for a sort key; without one there is nothing to order by.
+    ...(form.scanForward || !schema.range ? {} : { scanForward: false }),
   }
   return ok({ query })
 }
@@ -249,4 +300,63 @@ export function withStartKey(
   }
   const query: QueryRequest = { ...request.query, ...extra }
   return { query }
+}
+
+const PLACEHOLDER = /[#:][A-Za-z0-9_]+/g
+
+/** The filter with its placeholders replaced by the names and values they stand for. */
+function readableFilter(
+  filter: string,
+  names: Record<string, string> = {},
+  values: Record<string, AttributeValue> = {},
+): string {
+  return filter.replace(PLACEHOLDER, (token) => {
+    if (token.startsWith("#")) return names[token] ?? token
+    const value = values[token]
+    return value ? wireValueText(value) : token
+  })
+}
+
+const RANGE_SYMBOL: Record<Exclude<RangeOp, "begins_with" | "between">, string> = {
+  eq: "=",
+  lt: "<",
+  le: "<=",
+  gt: ">",
+  ge: ">=",
+}
+
+function rangeText(name: string, range: RangeCondition): string {
+  if (range.op === "between") {
+    return `${name} BETWEEN ${wireValueText(range.from)} AND ${wireValueText(range.to)}`
+  }
+  if (range.op === "begins_with") return `begins_with(${name}, ${wireValueText(range.value)})`
+  return `${name} ${RANGE_SYMBOL[range.op]} ${wireValueText(range.value)}`
+}
+
+/**
+ * One line saying what a request reads, for showing under the form, e.g.
+ * `pk = "u1" AND begins_with(sk, "2025") · filter: status = "open" · limit 100`.
+ * Key names come from `schema`; without it they read "partition key" / "sort key".
+ */
+export function describeDynamoRequest(
+  request: DynamoExportRequest,
+  schema: KeySchema | null,
+): string {
+  const parts: string[] = []
+  const common = "scan" in request ? request.scan : request.query
+  if (common.index) parts.push(`index ${common.index}`)
+  if ("scan" in request) {
+    parts.push("every item")
+  } else {
+    const { hash, range } = request.query
+    const hashText = `${schema?.hash.name ?? "partition key"} = ${wireValueText(hash)}`
+    const sortName = schema?.range?.name ?? "sort key"
+    parts.push(range ? `${hashText} AND ${rangeText(sortName, range)}` : hashText)
+    if (request.query.scanForward === false) parts.push(`${sortName} descending`)
+  }
+  if (common.filter) {
+    parts.push(`filter: ${readableFilter(common.filter, common.names, common.values)}`)
+  }
+  if (common.limit !== undefined) parts.push(`limit ${common.limit}`)
+  return parts.join(" · ")
 }

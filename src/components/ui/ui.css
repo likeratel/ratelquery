@@ -353,6 +353,15 @@
   font-size: var(--text-xs);
 }
 
+.ui-menu__check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  color: var(--accent);
+}
+
 .ui-menu__separator {
   height: 1px;
   margin: 4px 0;

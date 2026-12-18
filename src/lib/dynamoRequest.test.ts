@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest"
 import type { TableDescription } from "./dynamo"
+import { EMPTY_CONDITION, type FilterCondition } from "./dynamoFilter"
 import {
   buildDynamoRequest,
+  describeDynamoRequest,
+  edgeSpaceWarning,
   EMPTY_FORM,
   keyValueToWire,
   parseLimit,
@@ -94,7 +97,13 @@ describe("buildDynamoRequest", () => {
     const filtered = buildDynamoRequest({
       table: "orders",
       mode: "scan",
-      form: form({ filter: " #s = :s ", names: "#s = status", values: ':s = "open"', limit: "5" }),
+      form: form({
+        filterMode: "advanced",
+        filter: " #s = :s ",
+        names: "#s = status",
+        values: ':s = "open"',
+        limit: "5",
+      }),
       description: null,
     })
     expect(filtered).toEqual({
@@ -169,6 +178,10 @@ describe("buildDynamoRequest", () => {
       error: /no sort key/,
     })
     expect(query({ index: "missing", hash: "x" })).toMatchObject({ ok: false })
+    expect(query({ index: "by_status", hash: "open", scanForward: false })).toEqual({
+      ok: true,
+      value: { query: { table: "orders", index: "by_status", hash: { S: "open" }, limit: 100 } },
+    })
   })
 
   it("needs the description and a hash value for queries", () => {
@@ -178,6 +191,74 @@ describe("buildDynamoRequest", () => {
     expect(query({})).toMatchObject({ ok: false, error: /partition key pk/ })
   })
 
+  it("sends the builder's filter in the same shape as the advanced fields", () => {
+    const conditions: FilterCondition[] = [
+      { ...EMPTY_CONDITION, attribute: "status", value: "open" },
+      { ...EMPTY_CONDITION, attribute: "total", op: "gt", valueType: "N", value: "5" },
+    ]
+    const scan = (patch: Partial<DynamoForm>) =>
+      buildDynamoRequest({ table: "orders", mode: "scan", form: form(patch), description: null })
+    const fromBuilder = scan({ conditions, filter: "ignored", names: "#x = y" })
+    const fromText = scan({
+      filterMode: "advanced",
+      conditions,
+      filter: "#f0 = :f0 AND #f1 > :f1",
+      names: "#f0 = status\n#f1 = total",
+      values: ':f0 = "open"\n:f1 = 5',
+    })
+    expect(fromBuilder).toEqual({
+      ok: true,
+      value: {
+        scan: {
+          table: "orders",
+          filter: "#f0 = :f0 AND #f1 > :f1",
+          names: { "#f0": "status", "#f1": "total" },
+          values: { ":f0": { S: "open" }, ":f1": { N: "5" } },
+          limit: 100,
+        },
+      },
+    })
+    expect(fromText).toEqual(fromBuilder)
+    expect(query({ hash: "u", conditions: [{ ...EMPTY_CONDITION, attribute: "a" }] })).toEqual({
+      ok: false,
+      error: "Filter condition 1 (a): enter a value",
+    })
+  })
+
+  it("refuses key attributes in a query's filter conditions", () => {
+    const on = (attribute: string): FilterCondition[] => [
+      { ...EMPTY_CONDITION, attribute, value: "1" },
+    ]
+    expect(query({ hash: "u", conditions: on("sk") })).toEqual({
+      ok: false,
+      error: "sk is the sort key; set it in the Key row",
+    })
+    expect(query({ hash: "u", conditions: on(" pk ") })).toEqual({
+      ok: false,
+      error: "pk is the partition key; set it in the Key row",
+    })
+    expect(query({ index: "by_blob", hash: "AAE=", conditions: on("title") })).toEqual({
+      ok: false,
+      error: "title is the sort key; set it in the Key row",
+    })
+    // The table's own keys are plain attributes on an index with other keys.
+    expect(query({ index: "by_status", hash: "open", conditions: on("sk") })).toMatchObject({
+      ok: true,
+    })
+    expect(
+      buildDynamoRequest({
+        table: "orders",
+        mode: "scan",
+        form: form({ conditions: on("pk") }),
+        description,
+      }),
+    ).toMatchObject({ ok: true, value: { scan: { names: { "#f0": "pk" } } } })
+    // Advanced mode sends the user's expression as written; the hidden builder rows don't count.
+    expect(
+      query({ hash: "u", filterMode: "advanced", conditions: on("sk"), filter: "#a = :a" }),
+    ).toMatchObject({ ok: true, value: { query: { filter: "#a = :a" } } })
+  })
+
   it("adds the start key without touching the original request", () => {
     const base = { scan: { table: "t", limit: 10 } }
     expect(withStartKey(base, { pk: { S: "a" } })).toEqual({
@@ -185,5 +266,91 @@ describe("buildDynamoRequest", () => {
     })
     expect(withStartKey(base, null)).toEqual(base)
     expect(base).toEqual({ scan: { table: "t", limit: 10 } })
+  })
+})
+
+describe("edgeSpaceWarning", () => {
+  it("flags string values with leading or trailing spaces", () => {
+    expect(edgeSpaceWarning(" a", "S")).toMatch(/space/)
+    expect(edgeSpaceWarning("a ", "S")).toMatch(/space/)
+    expect(edgeSpaceWarning("a b", "S")).toBeNull()
+    expect(edgeSpaceWarning("   ", "S")).toBeNull()
+    expect(edgeSpaceWarning(" 1 ", "N")).toBeNull()
+  })
+})
+
+describe("describeDynamoRequest", () => {
+  const schema = description.keySchema
+  const describeForm = (mode: "scan" | "query", patch: Partial<DynamoForm>) => {
+    const built = buildDynamoRequest({ table: "orders", mode, form: form(patch), description })
+    if (!built.ok) throw new Error(built.error)
+    const index = patch.index ?? ""
+    const keys =
+      index === "" ? schema : description.indexes.find((i) => i.name === index)!.keySchema
+    return describeDynamoRequest(built.value, keys)
+  }
+
+  it("reads a query with key condition, filter, order and limit", () => {
+    expect(
+      describeForm("query", {
+        hash: "u1",
+        rangeOp: "between",
+        rangeValue: "1",
+        rangeTo: "9",
+        scanForward: false,
+        conditions: [
+          { ...EMPTY_CONDITION, attribute: "status", value: "open" },
+          { ...EMPTY_CONDITION, attribute: "email", op: "exists" },
+        ],
+      }),
+    ).toBe(
+      'pk = "u1" AND sk BETWEEN 1 AND 9 · sk descending · ' +
+        'filter: status = "open" AND attribute_exists(email) · limit 100',
+    )
+  })
+
+  it("names the operator of every sort key condition", () => {
+    const cases: [DynamoForm["rangeOp"], string][] = [
+      ["eq", "sk = 3"],
+      ["lt", "sk < 3"],
+      ["le", "sk <= 3"],
+      ["gt", "sk > 3"],
+      ["ge", "sk >= 3"],
+    ]
+    for (const [rangeOp, text] of cases) {
+      expect(describeForm("query", { hash: "u", rangeOp, rangeValue: "3" })).toBe(
+        `pk = "u" AND ${text} · limit 100`,
+      )
+    }
+    expect(
+      describeForm("query", {
+        index: "by_blob",
+        hash: "AAE=",
+        rangeOp: "begins_with",
+        rangeValue: "Th",
+      }),
+    ).toBe('index by_blob · bin = base64 "AAE=" AND begins_with(title, "Th") · limit 100')
+  })
+
+  it("reads a scan and an advanced filter with its placeholders filled in", () => {
+    expect(describeForm("scan", {})).toBe("every item · limit 100")
+    expect(
+      describeForm("scan", {
+        filterMode: "advanced",
+        filter: "#s IN (:a, :b) AND #missing = :nope",
+        names: "#s = status",
+        values: ':a = "open"\n:b = 2',
+        limit: "5",
+      }),
+    ).toBe('every item · filter: status IN ("open", 2) AND #missing = :nope · limit 5')
+  })
+
+  it("falls back to generic key names without a schema", () => {
+    expect(
+      describeDynamoRequest(
+        { query: { table: "t", hash: { S: "a" }, range: { op: "eq", value: { N: "1" } } } },
+        null,
+      ),
+    ).toBe('partition key = "a" AND sort key = 1')
   })
 })

@@ -2,6 +2,7 @@ import { save } from "@tauri-apps/plugin-dialog"
 import { formatBytes } from "../../lib/cellFormat"
 import type { ConnectionId } from "../../lib/connections"
 import { dynamoApi, type DynamoExportOptions, type DynamoExportRequest } from "../../lib/dynamo"
+import type { ItemExportLayout } from "../../lib/exportScopes"
 import { isAppError } from "../../lib/ipc"
 import { showToast } from "../../components/ui"
 
@@ -19,10 +20,18 @@ interface DynamoExportInput {
   /** The request behind the current results; the backend follows every page of it. */
   request: DynamoExportRequest
   format: DynamoExportFormat
+  /** The grid's shown attributes first and hidden ones left out; every attribute when absent. */
+  layout?: ItemExportLayout
 }
 
 /** Asks for a path, exports every matching item through the backend and reports a toast. */
-export async function exportDynamo({ connectionId, table, request, format }: DynamoExportInput) {
+export async function exportDynamo({
+  connectionId,
+  table,
+  request,
+  format,
+  layout,
+}: DynamoExportInput) {
   let path: string | null
   try {
     path = await save({
@@ -36,7 +45,8 @@ export async function exportDynamo({ connectionId, table, request, format }: Dyn
   }
   if (!path) return
   try {
-    const written = await dynamoApi.export(connectionId, request, { format, path })
+    const options = { format, path, ...layout }
+    const written = await dynamoApi.export(connectionId, request, options)
     const items = written.rows === 1 ? "item" : "items"
     showToast({
       tone: "success",

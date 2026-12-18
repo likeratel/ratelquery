@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { columnSignature, WidthMemory } from "./columnWidths"
+import { ColumnMemory, columnSignature, WidthMemory } from "./columnWidths"
 
 describe("WidthMemory", () => {
   it("restores widths for the same grid and column names only", () => {
@@ -37,5 +37,22 @@ describe("WidthMemory", () => {
 
   it("keeps names with separators apart", () => {
     expect(columnSignature(["a,b"])).not.toBe(columnSignature(["a", "b"]))
+  })
+})
+
+describe("ColumnMemory", () => {
+  it("keeps any value per grid and column names, and forgets a closed tab", () => {
+    const memory = new ColumnMemory<{ order: number[] }>()
+    memory.remember("t1:items", ["pk", "sk"], { order: [1, 0] })
+    expect(memory.recall("t1:items", ["pk", "sk"])).toEqual({ order: [1, 0] })
+    expect(memory.recall("t1:items", ["pk", "sk", "n"])).toBeUndefined()
+    memory.forgetPrefix("t1:")
+    expect(memory.size).toBe(0)
+  })
+
+  it("only gives widths back when there is one per column", () => {
+    const memory = new WidthMemory()
+    memory.remember("g", ["a", "b"], [10])
+    expect(memory.recall("g", ["a", "b"])).toBeUndefined()
   })
 })

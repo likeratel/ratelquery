@@ -12,21 +12,24 @@ export function columnSignature(names: readonly string[]): string {
   return JSON.stringify(names)
 }
 
-export class WidthMemory {
-  private readonly entries = new Map<string, readonly number[]>()
+/**
+ * Values kept per grid and column layout, least recently remembered dropped first. A value is
+ * only recalled for the same grid key and the same column names in the same order.
+ */
+export class ColumnMemory<T> {
+  private readonly entries = new Map<string, T>()
 
   constructor(private readonly limit: number = MAX_REMEMBERED_GRIDS) {}
 
-  recall(gridKey: string, names: readonly string[]): readonly number[] | undefined {
-    const widths = this.entries.get(this.key(gridKey, names))
-    return widths && widths.length === names.length ? widths : undefined
+  recall(gridKey: string, names: readonly string[]): T | undefined {
+    return this.entries.get(this.key(gridKey, names))
   }
 
-  remember(gridKey: string, names: readonly string[], widths: readonly number[]): void {
+  remember(gridKey: string, names: readonly string[], value: T): void {
     const key = this.key(gridKey, names)
-    // Re-inserting moves the entry to the end, so eviction drops the least recently resized.
+    // Re-inserting moves the entry to the end, so eviction drops the least recently changed.
     this.entries.delete(key)
-    this.entries.set(key, [...widths])
+    this.entries.set(key, value)
     while (this.entries.size > this.limit) {
       const oldest = this.entries.keys().next().value
       if (oldest === undefined) break
@@ -47,5 +50,16 @@ export class WidthMemory {
 
   private key(gridKey: string, names: readonly string[]): string {
     return `${gridKey}\u0000${columnSignature(names)}`
+  }
+}
+
+export class WidthMemory extends ColumnMemory<readonly number[]> {
+  override recall(gridKey: string, names: readonly string[]): readonly number[] | undefined {
+    const widths = super.recall(gridKey, names)
+    return widths && widths.length === names.length ? widths : undefined
+  }
+
+  override remember(gridKey: string, names: readonly string[], widths: readonly number[]): void {
+    super.remember(gridKey, names, [...widths])
   }
 }

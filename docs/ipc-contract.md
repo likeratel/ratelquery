@@ -370,6 +370,7 @@ interface ExportOptions {
   tableName?: string           // for "sql" INSERT statements; default "export"
   includeHeader?: boolean      // csv, default true
   database?: string            // mysql_export only: schema to run `sql` in; default the session database
+  columns?: { index: number; name: string }[] // columns to write, in this order; all when absent
 }
 interface ExportResult { rows: number; bytes: number; elapsedMs: number }
 ```
@@ -378,6 +379,12 @@ interface ExportResult { rows: number; bytes: number; elapsedMs: number }
 | --- | --- | --- |
 | `mysql_export` | `connectionId`, `sql`, `options: ExportOptions` | `ExportResult` – re-runs `sql` (single statement) and streams every row to `path` without the `maxRows` cap. |
 | `export_rows` | `columns: ColumnInfo[]`, `rows: Cell[][]`, `options: ExportOptions` | `ExportResult` – writes rows already in the frontend (selection or visible page). |
+
+`options.columns` picks result columns by position and names them for a check, since a join can
+repeat a name: an empty list, a repeated position, or a position that holds no column or one with another
+name (in `mysql_export`, after the statement ran) rejects with `kind: "invalid_input"` and writes no
+file. The results grid sends it when columns are hidden or moved; rows keep the order they are
+sent in (`export_rows` gets them in the grid's sorted order).
 
 Paths: `export_rows`, `mysql_export` and `dynamo_export` only write to a file the user picked in
 the save dialog (the dialog plugin adds it to the runtime fs scope, which the commands check);
@@ -487,7 +494,7 @@ interface Page {
 | `dynamo_put_item` | `connectionId`, `table`, `item: Item`, `expect: "exists" \| "not_exists" \| "any"`, `expected?: ExpectedValue[]` | `void`. `exists` adds `attribute_exists(hashKey)` (safe update), `not_exists` adds `attribute_not_exists(hashKey)` (safe create). With `exists`, every `expected` value must also still hold (the item editor sends the values its carried inline edits started from); `expected` with another `expect` rejects with `kind: "invalid_input"`, and so does an `expected` value whose `path` indexes into a list without that whole list among the `expected` values (see `ExpectedValue`). Condition failures reject with `kind: "query"`. |
 | `dynamo_delete_item` | `connectionId`, `table`, `key: Item` | `void` |
 | `dynamo_update_item_attributes` | `connectionId`, `table`, `key: Item`, `changes: { name: string; path?: (string \| number)[]; value: AttributeValue; expected: AttributeValue \| null }[]`, `expected?: ExpectedValue[]` | `void`. One `UpdateItem` with `SET` for every change (names, map keys and values only as placeholders). A change sets the attribute `name`, or with `path` the value nested inside it: strings are map keys, numbers list indexes (`["numbers", 0, "sender"]` is `name.numbers[0].sender`). Its condition requires the item to exist (`attribute_exists(hashKey)`), each changed value to still equal `expected` (or a top-level attribute to be missing when `expected` is null), and every value in the top-level `expected` list to hold. For every list index on an edited path the whole list, as it was loaded, must be an `expected` value (`rules[1].on` needs `rules`; `a[0].b[1].c` needs `a` and `a[0].b`), so a list that shifted meanwhile refuses the write instead of changing whichever element now sits at that index. The backend enforces this: a change whose path indexes into a list without such a guard (an `expected` entry for that list with an `L` value) rejects with `kind: "invalid_input"` and nothing is sent. A failed condition writes nothing and rejects with `kind: "query"` ("the item was changed or deleted since it was loaded ..."). Empty `changes`, a key attribute, an empty map key, a nested `path` with a null `expected` (`SET` past the end of a list would append), two changes to the same value or to a value and one inside it, or a malformed value rejects with `kind: "invalid_input"`. |
-| `dynamo_export` | `connectionId`, `request: { scan: ScanRequest } \| { query: QueryRequest }`, `options: { format: "json" \| "jsonl" \| "csv"; path: string }` | `ExportResult` – follows `lastKey` until exhausted. CSV flattens top-level attributes; nested values are written as JSON text. |
+| `dynamo_export` | `connectionId`, `request: { scan: ScanRequest } \| { query: QueryRequest }`, `options: { format: "json" \| "jsonl" \| "csv"; path: string; order?: string[]; exclude?: string[] }` | `ExportResult` – follows `lastKey` until exhausted. CSV flattens top-level attributes; nested values are written as JSON text. `order` names top-level attributes written first, in that order, when an item has them; every other attribute follows as before (by name; the CSV header puts the keys first), so attributes found only on later pages are kept. `exclude` leaves attributes out. An empty name, a name repeated within or across the two lists rejects with `kind: "invalid_input"` and writes no file. |
 
 `ExpectedValue` is `{ name: string; path?: (string | number)[]; value: AttributeValue | null }`: the
 attribute `name`, or the value `path` leads to inside it, must equal `value`, or be missing when

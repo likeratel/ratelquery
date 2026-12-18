@@ -10,6 +10,15 @@ pub enum ExportFormat {
     Sql,
 }
 
+/// One result column to export: its position in the result and the name expected there. Names
+/// can repeat (a join's `id` columns), so the position picks the column and the name guards it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportColumn {
+    pub index: usize,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOptions {
@@ -22,6 +31,9 @@ pub struct ExportOptions {
     /// `mysql_export` only: schema to run the statement in; defaults to the session database.
     #[serde(default)]
     pub database: Option<String>,
+    /// Columns to write, in this order; every column when absent.
+    #[serde(default)]
+    pub columns: Option<Vec<ExportColumn>>,
 }
 
 impl ExportOptions {
@@ -35,6 +47,10 @@ impl ExportOptions {
 
     pub fn include_header(&self) -> bool {
         self.include_header.unwrap_or(true)
+    }
+
+    pub fn columns(&self) -> Option<&[ExportColumn]> {
+        self.columns.as_deref()
     }
 }
 

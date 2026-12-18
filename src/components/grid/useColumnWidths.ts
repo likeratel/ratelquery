@@ -2,14 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { initialColumnWidth } from "../../lib/cellFormat"
 import { WidthMemory } from "../../lib/columnWidths"
 import type { Cell, ColumnInfo } from "../../lib/mysql"
+import { forgetTabGridViews } from "./useGridView"
 
 export const MIN_COLUMN_WIDTH = 48
 
 const memory = new WidthMemory()
 
-/** Drops remembered widths of every grid of a closed tab (grid keys start with `${tabId}:`). */
+/**
+ * Drops the remembered widths and column layouts (order, hidden columns, sort) of every grid of
+ * a closed tab (grid keys start with `${tabId}:`).
+ */
 export function forgetTabColumnWidths(tabId: string): void {
   memory.forgetPrefix(`${tabId}:`)
+  forgetTabGridViews(tabId)
 }
 
 /**

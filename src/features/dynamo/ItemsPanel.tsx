@@ -19,7 +19,7 @@ import {
   selectRow,
   setItemView,
 } from "./actions"
-import { DynamoExportMenu } from "./DynamoExportMenu"
+import { DynamoExportMenu, type ItemsExportView } from "./DynamoExportMenu"
 import { DynamoPendingBar } from "./DynamoPendingBar"
 import { editorReturnTarget } from "./editorFocus"
 import { DynamoErrorPanel } from "./errors"
@@ -129,7 +129,13 @@ function Pager({ tab }: { tab: DynamoTab }) {
   )
 }
 
-function Body({ tab, schema }: { tab: DynamoTab; schema: KeySchema | null }) {
+interface BodyProps {
+  tab: DynamoTab
+  schema: KeySchema | null
+  onExportViewChange: (view: ItemsExportView | null) => void
+}
+
+function Body({ tab, schema, onExportViewChange }: BodyProps) {
   if (tab.error) return <DynamoErrorPanel error={tab.error} connectionId={tab.connectionId} />
   if (!tab.page) {
     return (
@@ -142,17 +148,21 @@ function Body({ tab, schema }: { tab: DynamoTab; schema: KeySchema | null }) {
     return <div className="results__empty">No items on this page</div>
   }
   if (tab.view === "json") return <JsonView tab={tab} />
-  return <TableView tab={tab} page={tab.page} schema={schema} />
+  return (
+    <TableView tab={tab} page={tab.page} schema={schema} onExportViewChange={onExportViewChange} />
+  )
 }
 
 function TableView({
   tab,
   page,
   schema,
+  onExportViewChange,
 }: {
   tab: DynamoTab
   page: Page
   schema: KeySchema | null
+  onExportViewChange: (view: ItemsExportView | null) => void
 }) {
   const tabId = tab.id
   // ResultGrid is memoized; stable callbacks keep its rows from re-rendering on every change.
@@ -174,12 +184,14 @@ function TableView({
       page={page}
       schema={schema}
       selected={tab.selected}
+      gridKey={`${tabId}:items`}
       runKey={`${tabId}:${tab.runId}`}
       edits={tab.edits}
       editable={schema !== null && !tab.applying}
       onSelect={onSelect}
       onCommit={onCommit}
       onOpenEditor={onOpenEditor}
+      onExportViewChange={onExportViewChange}
     />
   )
 }
@@ -192,6 +204,8 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
   const editorOpen = tab.editor !== null
   const wasOpen = useRef(editorOpen)
   const canEdit = Boolean(item && schema)
+  // The grid's attributes and sort, which the export follows; null while it isn't shown.
+  const [exportView, setExportView] = useState<ItemsExportView | null>(null)
 
   useEffect(() => {
     const active = document.activeElement
@@ -240,9 +254,14 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
             Edit item
           </button>
         </div>
-        <DynamoExportMenu connectionId={tab.connectionId} table={tab.table} request={tab.request} />
+        <DynamoExportMenu
+          connectionId={tab.connectionId}
+          table={tab.table}
+          request={tab.request}
+          view={exportView}
+        />
       </div>
-      <Body tab={tab} schema={schema} />
+      <Body tab={tab} schema={schema} onExportViewChange={setExportView} />
       <DynamoPendingBar tab={tab} schema={schema} />
       <Pager tab={tab} />
     </section>

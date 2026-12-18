@@ -97,6 +97,7 @@ function EntryView({ entry }: { entry: TrashEntry }) {
           selection={selection}
           onSelect={setSelection}
           widthKey={`trash:${entry.id}`}
+          resultKey={`${entry.id}:${entry.rows.length}`}
           rowSelection={rowSelection}
           onRowSelectionChange={updateRows}
         />

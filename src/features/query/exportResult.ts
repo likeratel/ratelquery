@@ -3,7 +3,13 @@ import { originTable } from "../../lib/gridEdits"
 import { formatBytes } from "../../lib/cellFormat"
 import type { ConnectionId } from "../../lib/connections"
 import { isAppError } from "../../lib/ipc"
-import { mysqlApi, type ExportFormat, type ExportOptions, type RowsResult } from "../../lib/mysql"
+import {
+  mysqlApi,
+  type ExportColumn,
+  type ExportFormat,
+  type ExportOptions,
+  type RowsResult,
+} from "../../lib/mysql"
 import { showToast } from "../../components/ui"
 
 export type ExportScope = "visible" | "full"
@@ -28,6 +34,13 @@ interface ExportRequest {
   scope: ExportScope
   /** Database the statement ran against; a full export re-runs it there. */
   database: string | null
+  /** Columns on screen, left to right; every column when absent. Both scopes follow it. */
+  columns?: ExportColumn[]
+  /**
+   * Indexes of the loaded rows in screen order when the grid is sorted. Only the visible rows
+   * follow it; a full export re-runs the statement and keeps its own order.
+   */
+  rowOrder?: readonly number[]
 }
 
 /** Asks for a path, writes the file through the backend and reports the outcome as a toast. */
@@ -37,6 +50,8 @@ export async function exportResult({
   format,
   scope,
   database,
+  columns,
+  rowOrder,
 }: ExportRequest) {
   const tableName = exportTableName(result)
   let path: string | null
@@ -57,12 +72,14 @@ export async function exportResult({
     tableName,
     includeHeader: true,
     ...(database ? { database } : {}),
+    ...(columns ? { columns } : {}),
   }
+  const shownRows = rowOrder ? rowOrder.map((index) => result.rows[index]) : result.rows
   try {
     const written =
       scope === "full"
         ? await mysqlApi.export(connectionId, result.statement, options)
-        : await mysqlApi.exportRows(result.columns, result.rows, options)
+        : await mysqlApi.exportRows(result.columns, shownRows, options)
     const rows = written.rows === 1 ? "row" : "rows"
     showToast({
       tone: "success",

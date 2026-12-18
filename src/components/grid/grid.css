@@ -34,8 +34,34 @@
   position: sticky;
   left: 0;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--bg-sunken);
   border-right: 1px solid var(--line);
+}
+
+/* Opens the column list: show, hide and reset columns. */
+.grid__columns-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+}
+
+.grid__columns-button:hover,
+.grid__columns-button[aria-expanded="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.grid__columns-button:focus-visible {
+  outline: 1px solid var(--accent-ring);
+  outline-offset: -1px;
+  color: var(--text);
 }
 
 .grid__th {
@@ -48,6 +74,47 @@
   border-right: 1px solid var(--line);
   font-family: var(--font-ui);
   line-height: 1.2;
+  /* A click sorts, a drag moves the column. */
+  cursor: pointer;
+  touch-action: none;
+}
+
+.grid__th:hover {
+  background: var(--surface-hover);
+}
+
+.grid__th[data-dragging] {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+
+.grid__th[aria-sort] .grid__th-name {
+  color: var(--accent);
+}
+
+.grid__th-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.grid__th-sort {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+/* Where a dragged header would land. */
+.grid__drop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .grid__th-name {
@@ -303,4 +370,11 @@
 
 .grid-context-menu {
   z-index: 30;
+}
+
+/* A long column list scrolls inside the menu. */
+.grid-columns-menu {
+  max-width: 360px;
+  max-height: min(440px, 70vh);
+  overflow-y: auto;
 }

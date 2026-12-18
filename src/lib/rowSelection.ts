@@ -26,10 +26,26 @@ export function toggleRow(selection: RowSelection, index: number): RowSelection 
   return { rows, anchor: index }
 }
 
-/** Selects the range from the anchor to `index`, replacing the rest; keeps the anchor. */
-export function extendTo(selection: RowSelection, index: number): RowSelection {
+/**
+ * Selects the range from the anchor to `index`, replacing the rest; keeps the anchor. With
+ * `order` (row indexes in screen order, such as a sorted grid's) the range is the rows between
+ * the two on screen rather than between their indexes.
+ */
+export function extendTo(
+  selection: RowSelection,
+  index: number,
+  order?: readonly number[],
+): RowSelection {
   const { anchor } = selection
   if (anchor === null) return selectOnly(index)
+  if (order) {
+    const from = order.indexOf(anchor)
+    const to = order.indexOf(index)
+    if (from >= 0 && to >= 0) {
+      const rows = order.slice(Math.min(from, to), Math.max(from, to) + 1)
+      return { rows: new Set(rows), anchor }
+    }
+  }
   const start = Math.min(anchor, index)
   const length = Math.abs(anchor - index) + 1
   return { rows: new Set(Array.from({ length }, (_, i) => start + i)), anchor }
@@ -49,13 +65,17 @@ export function isAllSelected(selection: RowSelection, count: number): boolean {
   return count > 0 && selection.rows.size === count
 }
 
-/** Applies a click on a row: Shift extends, Mod toggles, a plain click selects only that row. */
+/**
+ * Applies a click on a row: Shift extends (over the rows between on screen, given `order`), Mod
+ * toggles, a plain click selects only that row.
+ */
 export function clickRow(
   selection: RowSelection,
   index: number,
   modifiers: RowClickModifiers,
+  order?: readonly number[],
 ): RowSelection {
-  if (modifiers.extend) return extendTo(selection, index)
+  if (modifiers.extend) return extendTo(selection, index, order)
   if (modifiers.toggle) return toggleRow(selection, index)
   return selectOnly(index)
 }
@@ -74,7 +94,7 @@ export function retainRows(selection: RowSelection, count: number): RowSelection
   }
 }
 
-/** Selected rows in display order. */
+/** Selected rows by index. A sorted grid puts them in screen order itself. */
 export function selectedRows(selection: RowSelection): number[] {
   return [...selection.rows].sort((a, b) => a - b)
 }

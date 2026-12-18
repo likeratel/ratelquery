@@ -104,6 +104,13 @@ export type DynamoExportRequest = { scan: ScanRequest } | { query: QueryRequest 
 export interface DynamoExportOptions {
   format: "json" | "jsonl" | "csv"
   path: string
+  /**
+   * Top-level attributes written first, in this order (the grid's columns on screen); every
+   * other attribute follows in the usual order (by name; CSV puts the keys first).
+   */
+  order?: string[]
+  /** Top-level attributes left out (the grid's hidden columns). */
+  exclude?: string[]
 }
 
 export const dynamoApi = {

@@ -16,7 +16,8 @@ use super::session::{MysqlSession, boxed};
 use super::splitter::split_statements;
 use crate::error::{AppError, AppResult};
 use crate::export::{
-    ExportOptions, ExportResult, FileRowWriter, open_file_writer, run_blocking, validate_target,
+    ExportOptions, ExportResult, FileRowWriter, check_column_list, open_file_writer, run_blocking,
+    validate_target,
 };
 use crate::util::elapsed_ms;
 
@@ -87,7 +88,17 @@ async fn stream_to_file(
     }
     let writer = match output {
         Some(opened) => write_batch(opened, pending).await?,
-        None => open_writer(columns_without_rows(conn, statement).await, options).await?,
+        None => {
+            let names = columns_without_rows(conn, statement).await;
+            // A statement that can't be prepared gives no column names and no rows; its empty
+            // file can't hold the chosen columns either way, so the choice isn't checked.
+            let options = if names.is_empty() {
+                &ExportOptions { columns: None, ..options.clone() }
+            } else {
+                options
+            };
+            open_writer(names, options).await?
+        }
     };
     Ok(run_blocking(move || writer.commit()).await?)
 }
@@ -133,6 +144,8 @@ pub async fn run_export(
         )));
     };
     validate_target(&options.path)?;
+    // Whether the columns are still in the result is only known once it arrives.
+    check_column_list(options.columns())?;
     let database = options.database().or(session.default_database()).map(str::to_string);
     let ((rows, bytes), _) =
         session

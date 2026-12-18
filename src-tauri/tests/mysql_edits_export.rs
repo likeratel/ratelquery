@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Cleanup, connect, query, rows, test_db, unique};
-use ratelquery_lib::export::{ExportFormat, ExportOptions};
+use ratelquery_lib::export::{ExportColumn, ExportFormat, ExportOptions};
 use ratelquery_lib::mysql::{
     Cell, MysqlSession, QueryResult, RowChange, apply_changes, run_export,
 };
@@ -104,6 +104,7 @@ fn export_options(format: ExportFormat, path: &std::path::Path) -> ExportOptions
         table_name: None,
         include_header: None,
         database: None,
+        columns: None,
     }
 }
 
@@ -180,6 +181,82 @@ async fn exports_csv_json_and_sql() {
     )
     .await;
     assert_eq!(rows(&diff[0]).rows[0][0], Cell::Int("5".into()));
+}
+
+fn chosen(
+    columns: &[(usize, &str)],
+    format: ExportFormat,
+    path: &std::path::Path,
+) -> ExportOptions {
+    ExportOptions {
+        columns: Some(
+            columns
+                .iter()
+                .map(|&(index, name)| ExportColumn { index, name: name.into() })
+                .collect(),
+        ),
+        ..export_options(format, path)
+    }
+}
+
+/// A full export of a grid that hides or moves columns writes those columns in that order.
+#[tokio::test]
+async fn full_export_writes_the_chosen_columns() {
+    let Some(db) = test_db() else { return };
+    let c = connect(&db).await;
+    let cleanup = Cleanup::new(&db);
+    let people = cleanup.create_table(&c.session, "it_cols", PEOPLE_COLUMNS, PEOPLE_ROWS).await;
+    let dir = tempfile::tempdir().unwrap();
+    let sql = format!("SELECT id, name, balance FROM `{people}` ORDER BY id");
+
+    let csv_path = dir.path().join("cols.csv");
+    let options = chosen(&[(2, "balance"), (0, "id")], ExportFormat::Csv, &csv_path);
+    let result = run_export(&c.session, &sql, &options).await.unwrap();
+    assert_eq!(result.rows, 5);
+    let text = std::fs::read_to_string(&csv_path).unwrap();
+    assert!(text.starts_with("balance,id\n1200.50,1\n7.00,2\n"), "{text}");
+
+    // Repeated names: the position picks the column.
+    let json_path = dir.path().join("dup.json");
+    let dup = format!("SELECT id, name AS id FROM `{people}` WHERE id = 1");
+    run_export(&c.session, &dup, &chosen(&[(1, "id")], ExportFormat::Json, &json_path))
+        .await
+        .unwrap();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(parsed, serde_json::json!([{ "id": "Ada Lovelace" }]));
+
+    let sql_path = dir.path().join("cols.sql");
+    let options = ExportOptions {
+        table_name: Some("t".into()),
+        ..chosen(&[(1, "name")], ExportFormat::Sql, &sql_path)
+    };
+    run_export(&c.session, &format!("{sql} LIMIT 1"), &options).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&sql_path).unwrap(),
+        "INSERT INTO `t` (`name`) VALUES ('Ada Lovelace');\n"
+    );
+
+    let empty_path = dir.path().join("empty.csv");
+    let none = format!("SELECT id, name FROM `{people}` WHERE 1 = 0");
+    run_export(&c.session, &none, &chosen(&[(1, "name")], ExportFormat::Csv, &empty_path))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&empty_path).unwrap(), "name\n");
+
+    // Columns that no longer match the result, or no columns at all, are refused.
+    let failing = dir.path().join("fail.csv");
+    for options in [
+        chosen(&[(0, "nope")], ExportFormat::Csv, &failing),
+        chosen(&[(7, "id")], ExportFormat::Csv, &failing),
+        chosen(&[], ExportFormat::Csv, &failing),
+        chosen(&[(0, "id"), (0, "id")], ExportFormat::Csv, &failing),
+    ] {
+        let err = run_export(&c.session, &sql, &options).await.unwrap_err();
+        assert_eq!(err.kind(), "invalid_input", "{err}");
+    }
+    assert!(!failing.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4, "no temp files left");
 }
 
 #[tokio::test]

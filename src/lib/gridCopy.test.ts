@@ -70,4 +70,11 @@ describe("gridCopyText", () => {
     expect(gridCopyText("rows", { ...source, targetRows: [5] })).toBeNull()
     expect(gridCopyText("cell", { ...source, cell: null })).toBeNull()
   })
+
+  it("copies the columns on screen, left to right, names included", () => {
+    const shown = { ...source, columns: [1] }
+    expect(gridCopyText("rows-with-names", shown)).toBe("name\ny\nx")
+    expect(gridCopyText("rows", { ...source, columns: [1, 0] })).toBe("y\t2\nx\t1")
+    expect(gridCopyText("cell", { ...shown, cell: { row: 0, col: 0 } })).toBe("1")
+  })
 })

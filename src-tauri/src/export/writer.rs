@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::time::Instant;
 
+use super::columns::select_columns;
 use super::csv_out::{csv_error, csv_writer, finish_csv, json_error};
 use super::file::{AtomicFile, validate_target};
 use super::format::{csv_field, json_value, sql_literal};
@@ -47,15 +48,25 @@ enum Inner<W: Write> {
     Sql { out: CountingWriter<W>, prefix: String },
 }
 
-/// Streams rows in one export format.
+/// Streams rows in one export format, writing the columns `options.columns` picks (every
+/// column when it doesn't) in that order.
 pub struct RowWriter<W: Write> {
     inner: Inner<W>,
+    /// Cells per incoming row: every column of the result.
     width: usize,
+    /// Positions of the written columns in an incoming row; `None` writes them all.
+    picks: Option<Vec<usize>>,
     rows: u64,
 }
 
 impl<W: Write> RowWriter<W> {
-    pub fn new(out: W, columns: &[String], options: &ExportOptions) -> AppResult<Self> {
+    pub fn new(out: W, all_columns: &[String], options: &ExportOptions) -> AppResult<Self> {
+        let picks = select_columns(all_columns, options.columns())?;
+        let picked: Vec<String> = match &picks {
+            Some(picks) => picks.iter().map(|&i| all_columns[i].clone()).collect(),
+            None => all_columns.to_vec(),
+        };
+        let columns = picked.as_slice();
         let out = CountingWriter::new(out);
         let inner = match options.format {
             ExportFormat::Csv => {
@@ -83,7 +94,7 @@ impl<W: Write> RowWriter<W> {
                 Inner::Sql { out, prefix }
             }
         };
-        Ok(Self { inner, width: columns.len(), rows: 0 })
+        Ok(Self { inner, width: all_columns.len(), picks, rows: 0 })
     }
 
     pub fn write_row(&mut self, cells: &[Cell]) -> AppResult<()> {
@@ -96,6 +107,10 @@ impl<W: Write> RowWriter<W> {
             )));
         }
         let first = self.rows == 0;
+        let cells: Vec<&Cell> = match &self.picks {
+            Some(picks) => picks.iter().map(|&i| &cells[i]).collect(),
+            None => cells.iter().collect(),
+        };
         match &mut self.inner {
             Inner::Csv(writer) => writer
                 .write_record(cells.iter().map(|c| csv_field(c).into_owned()))
@@ -103,14 +118,14 @@ impl<W: Write> RowWriter<W> {
             Inner::Json { out, keys } => {
                 let pairs: Vec<String> = keys
                     .iter()
-                    .zip(cells)
+                    .zip(&cells)
                     .map(|(k, c)| format!("{k}: {}", json_value(c)))
                     .collect();
                 let lead = if first { "[\n  " } else { ",\n  " };
                 write!(out, "{lead}{{{}}}", pairs.join(", "))?;
             }
             Inner::Sql { out, prefix } => {
-                let values = cells.iter().map(sql_literal).collect::<AppResult<Vec<_>>>()?;
+                let values = cells.iter().map(|c| sql_literal(c)).collect::<AppResult<Vec<_>>>()?;
                 writeln!(out, "{prefix}{});", values.join(", "))?;
             }
         }
@@ -209,6 +224,7 @@ pub fn export_rows(
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::ExportColumn;
     use super::*;
 
     fn options(format: ExportFormat) -> ExportOptions {
@@ -218,6 +234,7 @@ mod tests {
             table_name: None,
             include_header: None,
             database: None,
+            columns: None,
         }
     }
 
@@ -303,6 +320,55 @@ mod tests {
         let err = export_rows(&columns, &[vec![Cell::Null], vec![]], &opts).unwrap_err();
         assert_eq!(err.kind(), "invalid_input");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    fn picked(format: ExportFormat, wanted: &[(usize, &str)]) -> String {
+        let columns = vec!["id".to_string(), "name".to_string(), "id".to_string()];
+        let opts = ExportOptions {
+            columns: Some(
+                wanted
+                    .iter()
+                    .map(|&(index, name)| ExportColumn { index, name: name.into() })
+                    .collect(),
+            ),
+            ..options(format)
+        };
+        let mut writer = RowWriter::new(Vec::new(), &columns, &opts).unwrap();
+        writer
+            .write_row(&[Cell::Int("1".into()), Cell::Str("a".into()), Cell::Int("2".into())])
+            .unwrap();
+        String::from_utf8(writer.finish().unwrap().0).unwrap()
+    }
+
+    #[test]
+    fn writes_only_the_chosen_columns_in_their_order() {
+        let wanted = [(1, "name"), (2, "id")];
+        assert_eq!(picked(ExportFormat::Csv, &wanted), "name,id\na,2\n");
+        let json: serde_json::Value =
+            serde_json::from_str(&picked(ExportFormat::Json, &wanted)).unwrap();
+        assert_eq!(json, serde_json::json!([{ "name": "a", "id": 2 }]));
+        assert_eq!(
+            picked(ExportFormat::Sql, &wanted),
+            "INSERT INTO `export` (`name`, `id`) VALUES ('a', 2);\n"
+        );
+        // The first `id` keeps its plain key when it is the only one written.
+        assert_eq!(picked(ExportFormat::Csv, &[(0, "id")]), "id\n1\n");
+    }
+
+    #[test]
+    fn refuses_a_column_choice_that_does_not_match_the_result() {
+        let columns = vec!["a".to_string()];
+        let opts = ExportOptions {
+            columns: Some(vec![ExportColumn { index: 0, name: "b".into() }]),
+            ..options(ExportFormat::Csv)
+        };
+        let err = RowWriter::new(Vec::new(), &columns, &opts).err().unwrap();
+        assert_eq!(err.kind(), "invalid_input");
+        let empty = ExportOptions { columns: Some(vec![]), ..options(ExportFormat::Csv) };
+        assert_eq!(
+            RowWriter::new(Vec::new(), &columns, &empty).err().unwrap().kind(),
+            "invalid_input"
+        );
     }
 
     #[test]

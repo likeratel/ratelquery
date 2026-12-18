@@ -2,7 +2,7 @@ import { CircleSlash, Plus, Trash2 } from "lucide-react"
 import { useCallback, useMemo, useState } from "react"
 import { copyToClipboard } from "../../components/grid/clipboard"
 import { CopyMenu } from "../../components/grid/CopyMenu"
-import { ResultGrid, type GridSelection } from "../../components/grid/ResultGrid"
+import { ResultGrid, type GridLayout, type GridSelection } from "../../components/grid/ResultGrid"
 import { NULL_INPUT, parseCellInput } from "../../lib/cellEdit"
 import { gridCopyText, type GridCopyKind } from "../../lib/gridCopy"
 import {
@@ -17,6 +17,7 @@ import {
   type EditTargetResult,
   type GridEdits,
 } from "../../lib/gridEdits"
+import { inScreenOrder, positionsOf } from "../../lib/gridView"
 import type { RowsResult } from "../../lib/mysql"
 import {
   clearSelection,
@@ -62,6 +63,8 @@ export function RowsView(props: RowsViewProps) {
   )
   const [selection, setSelection] = useState<GridSelection | null>(null)
   const [storedRowSelection, setRowSelection] = useState<RowSelection>(EMPTY_ROW_SELECTION)
+  // Columns and row order on screen; copies and exports follow them.
+  const [layout, setLayout] = useState<GridLayout | null>(null)
   // Removing an inserted row shortens the rows; drop selected indexes that no longer exist.
   const rowSelection = retainRows(storedRowSelection, rows.length)
   if (rowSelection !== storedRowSelection) setRowSelection(rowSelection)
@@ -130,11 +133,15 @@ export function RowsView(props: RowsViewProps) {
   )
 
   const copy = (kind: GridCopyKind) => {
+    const targets = copyTargetRows(rowSelection, selection?.row ?? null)
     const text = gridCopyText(kind, {
       rows,
       columnNames: result.columns.map((column) => column.name),
-      targetRows: copyTargetRows(rowSelection, selection?.row ?? null),
+      targetRows: layout
+        ? inScreenOrder(targets, positionsOf(layout.rowOrder, rows.length))
+        : targets,
       cell: selection,
+      columns: layout?.columns,
     })
     if (text !== null) copyToClipboard(text)
   }
@@ -205,11 +212,15 @@ export function RowsView(props: RowsViewProps) {
           result={result}
           allowFull={props.allowFull}
           database={props.database}
+          rows={rows}
+          layout={layout}
         />
       </div>
       <ResultGrid
         key={`${runId}-${index}`}
         widthKey={`${tabId}:${index}`}
+        resultKey={String(runId)}
+        onLayoutChange={setLayout}
         columns={result.columns}
         sourceRows={result.rows}
         rows={rows}

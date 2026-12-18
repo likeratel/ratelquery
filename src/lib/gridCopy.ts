@@ -39,10 +39,15 @@ export type GridCopyKind = "rows" | "rows-with-names" | "cell"
 export interface GridCopySource {
   rows: readonly { cells: readonly (Cell | undefined)[] }[]
   columnNames: readonly string[]
-  /** Display indexes of the rows to copy, in display order. */
+  /** Indexes into `rows` of the rows to copy, in the order they are copied (screen order). */
   targetRows: readonly number[]
-  /** The cell `"cell"` copies. */
+  /** The cell `"cell"` copies (row and column indexes into `rows` and `columnNames`). */
   cell: { row: number; col: number } | null
+  /**
+   * Columns the row copies take, left to right (indexes into `columnNames`): the ones on
+   * screen when the grid hides or moves columns. Every column, in order, when absent.
+   */
+  columns?: readonly number[]
 }
 
 /** Clipboard text for a grid copy action, or null when there is nothing to copy. */
@@ -52,12 +57,15 @@ export function gridCopyText(kind: GridCopyKind, source: GridCopySource): string
     if (!source.cell || !row) return null
     return copyText([row.cells[source.cell.col]])
   }
+  const { columns } = source
+  const pick = <T>(values: readonly T[]): readonly T[] =>
+    columns ? columns.map((col) => values[col]) : values
   const rows = source.targetRows.flatMap((index) => {
     const row = source.rows[index]
-    return row ? [row.cells] : []
+    return row ? [pick(row.cells)] : []
   })
   if (rows.length === 0) return null
-  return copyRowsText(rows, kind === "rows-with-names" ? { header: source.columnNames } : {})
+  return copyRowsText(rows, kind === "rows-with-names" ? { header: pick(source.columnNames) } : {})
 }
 
 function quoteField(text: string): string {

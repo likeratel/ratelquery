@@ -87,10 +87,22 @@ describe("page stack", () => {
 
 describe("tab state", () => {
   it("resets results, form and editor when the table changes", () => {
-    const ran = setForm(move(fresh(), "first"), { hash: "x", limit: "25" })
+    const ran = setForm(move(fresh(), "first"), {
+      hash: "x",
+      limit: "25",
+      filterMode: "advanced",
+      filter: "#a = :a",
+      conditions: [{ attribute: "a", op: "eq", valueType: "S", value: "x", valueTo: "" }],
+    })
     const other = selectTable(ran, "other")
     expect(other).toMatchObject({ table: "other", title: "other", page: null, startKeys: [] })
-    expect(other.form).toMatchObject({ hash: "", limit: "25" })
+    expect(other.form).toMatchObject({
+      hash: "",
+      limit: "25",
+      filterMode: "advanced",
+      filter: "",
+      conditions: [],
+    })
     expect(selectTable(ran, "t")).toBe(ran)
   })
 

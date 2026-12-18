@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -11,6 +12,16 @@ import {
 import { cellToEditText } from "../../lib/cellEdit"
 import { gridCopyText, type GridCopyKind } from "../../lib/gridCopy"
 import type { DisplayRow } from "../../lib/gridEdits"
+import {
+  inScreenOrder,
+  moveColumn,
+  nearestVisible,
+  nextSort,
+  positionsOf,
+  sortRows,
+  visibleColumns,
+  type GridLayout,
+} from "../../lib/gridView"
 import type { Point } from "../../lib/menuPosition"
 import type { Cell, ColumnInfo } from "../../lib/mysql"
 import {
@@ -29,30 +40,40 @@ import {
 import { isMac, matchesShortcut } from "../../lib/shortcuts"
 import { CellEditor } from "./CellEditor"
 import { copyToClipboard } from "./clipboard"
+import { columnListItems, headerMenuItems } from "./columnMenuItems"
 import { copyMenuItems } from "./copyMenuItems"
 import { GRID_CONTEXT_MENU_CLASS, GridContextMenu } from "./GridContextMenu"
 import { GridHeader } from "./GridHeader"
 import { GridRow, type GridSelection } from "./GridRow"
 import {
   CLEAR_SELECTION_SHORTCUT,
+  COLUMN_MENU_SHORTCUTS,
   COPY_CELL_SHORTCUT,
   COPY_ROW_SHORTCUT,
   SELECT_ALL_ROWS_SHORTCUT,
 } from "./gridShortcuts"
-import { useColumnWidths } from "./useColumnWidths"
+import { MIN_COLUMN_WIDTH, useColumnWidths } from "./useColumnWidths"
+import { useGridView } from "./useGridView"
 import "./grid.css"
 
 export { COPY_CELL_SHORTCUT, COPY_ROW_SHORTCUT } from "./gridShortcuts"
 export type { GridSelection } from "./GridRow"
+export type { GridLayout } from "../../lib/gridView"
 
 export const ROW_HEIGHT = 26
 const GUTTER_WIDTH = 52
 const CHECK_WIDTH = 28
 const OVERSCAN = 12
+/** Gap between the column button and the column list it opens. */
+const MENU_OFFSET = 2
 
 /** Updates the row selection from its latest value, like a state setter's updater form. */
 export type RowSelectionUpdate = (update: (current: RowSelection) => RowSelection) => void
 
+/**
+ * Props speak in the grid's own coordinates: rows are indexes into `rows` and columns into
+ * `columns`, whatever order the user sorted or moved them into on screen.
+ */
 export interface ResultGridProps {
   columns: readonly ColumnInfo[]
   /** Original rows, used to seed column widths. */
@@ -73,8 +94,15 @@ export interface ResultGridProps {
   editorHint?: string
   /** Text shown for unset cells of inserted rows, per column (e.g. "default", "auto"). */
   insertPlaceholder?: (col: number) => string
-  /** Identity of the grid (tab and result); resized column widths are kept per key. */
+  /**
+   * Identity of the grid within its tab (`${tabId}:...`). Resized widths, column order and
+   * hidden columns are kept per key and column names, and forgotten when the tab closes.
+   */
   widthKey?: string
+  /** Identity of the loaded rows; a remounted grid keeps its sort only for the same key. */
+  resultKey?: string
+  /** Reports the columns and row order on screen whenever they change. */
+  onLayoutChange?: (layout: GridLayout) => void
   /**
    * Selected rows. With both this and `onRowSelectionChange` the grid shows row checkboxes and
    * selects rows on click (Mod toggles, Shift extends), Mod+A and Esc.
@@ -83,27 +111,40 @@ export interface ResultGridProps {
   onRowSelectionChange?: RowSelectionUpdate
 }
 
-interface ContextMenuState {
-  position: Point
-  cell: GridSelection
-}
+type MenuState =
+  | { kind: "cell"; position: Point; cell: GridSelection }
+  | { kind: "header"; position: Point; col: number }
+  | { kind: "columns"; position: Point }
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 /**
  * Virtualized result grid. Memoized, so parents should pass stable callbacks; rows re-render
- * only when their own props change.
+ * only when their own props change. Header clicks sort the loaded rows, header drags move
+ * columns, and the corner button or a header's context menu hides and shows them.
  */
 export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
   const { columns, sourceRows, rows, editable, selection, onSelect, onCommit } = props
   const scrollRef = useRef<HTMLDivElement>(null)
-  const { widths, resize } = useColumnWidths(columns, sourceRows, props.widthKey)
+  const columnsButtonRef = useRef<HTMLButtonElement>(null)
+  const { widths: storedWidths, resize } = useColumnWidths(columns, sourceRows, props.widthKey)
+  const { view, update: updateView } = useGridView(columns, props.widthKey, props.resultKey)
   const [editing, setEditing] = useState<GridSelection | null>(null)
-  const [menu, setMenu] = useState<ContextMenuState | null>(null)
+  const [menu, setMenu] = useState<MenuState | null>(null)
   const changeRows = props.rowSelection ? props.onRowSelectionChange : undefined
   const rowSelection = changeRows ? (props.rowSelection ?? EMPTY_ROW_SELECTION) : null
   // A right-clicked row is already in view; scrolling would also close its menu straight away.
   const skipScroll = useRef(false)
+
+  // Columns can change without a remount; a column the widths don't know yet gets the minimum.
+  const widths = useMemo(
+    () => columns.map((_, col) => storedWidths[col] ?? MIN_COLUMN_WIDTH),
+    [columns, storedWidths],
+  )
+  const visible = useMemo(() => visibleColumns(view), [view])
+  const colPositions = useMemo(() => positionsOf(visible, columns.length), [visible, columns])
+  const rowOrder = useMemo(() => sortRows(rows, view.sort), [rows, view.sort])
+  const rowPositions = useMemo(() => positionsOf(rowOrder, rows.length), [rowOrder, rows])
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -112,23 +153,54 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
     overscan: OVERSCAN,
   })
 
+  // Read by the selection effect, which follows the focused cell rather than re-sorts.
+  const positionsRef = useRef(rowPositions)
+  useEffect(() => {
+    positionsRef.current = rowPositions
+  })
   useEffect(() => {
     if (skipScroll.current) {
       skipScroll.current = false
       return
     }
-    if (selection) virtualizer.scrollToIndex(selection.row, { align: "auto" })
+    const position = selection ? (positionsRef.current[selection.row] ?? -1) : -1
+    if (position >= 0) virtualizer.scrollToIndex(position, { align: "auto" })
   }, [selection, virtualizer])
+
+  // A new sort shows its first rows.
+  const sortChanged = useRef(view.sort)
+  useEffect(() => {
+    if (sortChanged.current === view.sort) return
+    sortChanged.current = view.sort
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [view.sort])
+
+  // Hiding the focused column moves the focus to the closest column still on screen.
+  useEffect(() => {
+    if (!selection || !view.hidden.has(selection.col)) return
+    const col = nearestVisible(view, selection.col)
+    if (col !== null) onSelect({ row: selection.row, col })
+  }, [selection, view, onSelect])
+
+  const { onLayoutChange } = props
+  const layout = useMemo<GridLayout>(
+    () => ({ view, columns: visible, rowOrder }),
+    [view, visible, rowOrder],
+  )
+  useEffect(() => {
+    onLayoutChange?.(layout)
+  }, [layout, onLayoutChange])
 
   const checkWidth = rowSelection ? CHECK_WIDTH : 0
   const leadWidth = checkWidth + GUTTER_WIDTH
-  const template = `${rowSelection ? `${CHECK_WIDTH}px ` : ""}${GUTTER_WIDTH}px ${widths.map((w) => `${w}px`).join(" ")}`
-  const totalWidth = leadWidth + widths.reduce((sum, w) => sum + w, 0)
+  const template = `${rowSelection ? `${CHECK_WIDTH}px ` : ""}${GUTTER_WIDTH}px ${visible.map((col) => `${widths[col]}px`).join(" ")}`
+  const totalWidth = leadWidth + visible.reduce((sum, col) => sum + widths[col], 0)
 
   // Rows receive stable callbacks that read the latest props, so GridRow's memo holds.
   const { canEditCell, onEditUnavailable } = props
   const latest = useRef({
     rows,
+    rowOrder,
     editable,
     onCommit,
     selection,
@@ -140,6 +212,7 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
   useEffect(() => {
     latest.current = {
       rows,
+      rowOrder,
       editable,
       onCommit,
       selection,
@@ -167,7 +240,8 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
     const current = latest.current
     current.onSelect(target)
     const modifiers = { toggle: mac ? event.metaKey : event.ctrlKey, extend: event.shiftKey }
-    current.changeRows?.((rows) => clickRow(rows, target.row, modifiers))
+    // Shift extends over the rows between on screen, which a sort reorders.
+    current.changeRows?.((rows) => clickRow(rows, target.row, modifiers, current.rowOrder))
   }, [])
 
   const openMenu = useCallback((target: GridSelection, event: MouseEvent) => {
@@ -177,7 +251,23 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
     if (focused?.row !== target.row || focused.col !== target.col) skipScroll.current = true
     current.onSelect(target)
     current.changeRows?.((rows) => (rows.rows.has(target.row) ? rows : selectOnly(target.row)))
-    setMenu({ position: { x: event.clientX, y: event.clientY }, cell: target })
+    setMenu({ kind: "cell", position: { x: event.clientX, y: event.clientY }, cell: target })
+  }, [])
+
+  const openHeaderMenu = useCallback((col: number, event: MouseEvent) => {
+    event.preventDefault()
+    setMenu({ kind: "header", position: { x: event.clientX, y: event.clientY }, col })
+  }, [])
+
+  const toggleColumnsMenu = useCallback(() => {
+    const button = columnsButtonRef.current
+    if (!button) return
+    const rect = button.getBoundingClientRect()
+    setMenu((open) =>
+      open?.kind === "columns"
+        ? null
+        : { kind: "columns", position: { x: rect.left, y: rect.bottom + MENU_OFFSET } },
+    )
   }, [])
 
   const closeMenu = useCallback(() => {
@@ -188,6 +278,12 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
       scrollRef.current?.focus()
     }
   }, [])
+
+  const sortColumn = useCallback((col: number) => updateView((v) => nextSort(v, col)), [updateView])
+  const placeColumn = useCallback(
+    (col: number, before: number | null) => updateView((v) => moveColumn(v, col, before)),
+    [updateView],
+  )
 
   const toggle = useCallback((index: number) => {
     latest.current.changeRows?.((rows) => toggleRow(rows, index))
@@ -203,20 +299,31 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
   const selectEvery = () => changeRows?.(() => selectAll(rows.length))
   const clearRows = () => changeRows?.(() => clearSelection())
 
-  /** Copies `kind` for the given rows and cell; returns false when there is nothing to copy. */
+  /**
+   * Copies `kind` for the given rows and cell, as shown: rows in screen order, the columns on
+   * screen left to right. Returns false when there is nothing to copy.
+   */
   const copy = (kind: GridCopyKind, targetRows: readonly number[], cell: GridSelection | null) => {
-    const columnNames = columns.map((column) => column.name)
-    const text = gridCopyText(kind, { rows, columnNames, targetRows, cell })
+    const text = gridCopyText(kind, {
+      rows,
+      columnNames: columns.map((column) => column.name),
+      targetRows: inScreenOrder(targetRows, rowPositions),
+      cell,
+      columns: visible,
+    })
     if (text === null) return false
     copyToClipboard(text)
     return true
   }
 
-  /** Moves the focused cell; the row selection follows it, like a spreadsheet's. */
+  /** Moves the focused cell on screen; the row selection follows it, like a spreadsheet's. */
   const move = (dRow: number, dCol: number) => {
-    const current = selection ?? { row: 0, col: 0 }
-    const row = clamp(current.row + dRow, 0, rows.length - 1)
-    onSelect({ row, col: clamp(current.col + dCol, 0, columns.length - 1) })
+    const fromRow = selection ? Math.max(0, rowPositions[selection.row] ?? 0) : 0
+    const fromCol = selection ? Math.max(0, colPositions[selection.col] ?? 0) : 0
+    const row = rowOrder[clamp(fromRow + dRow, 0, rows.length - 1)]
+    const col = visible[clamp(fromCol + dCol, 0, visible.length - 1)]
+    if (row === undefined || col === undefined) return
+    onSelect({ row, col })
     changeRows?.(() => selectOnly(row))
   }
 
@@ -242,9 +349,25 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
     return false
   }
 
+  /** Opens the header menu of the focused column (or the first one) below its header. */
+  const openHeaderMenuByKey = () => {
+    const col = selection && (colPositions[selection.col] ?? -1) >= 0 ? selection.col : visible[0]
+    if (col === undefined) return
+    const header = scrollRef.current?.querySelector(`[data-header-position="${colPositions[col]}"]`)
+    const rect = header?.getBoundingClientRect()
+    if (!rect) return
+    setMenu({ kind: "header", position: { x: rect.left, y: rect.bottom }, col })
+  }
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (COLUMN_MENU_SHORTCUTS.some((shortcut) => matchesShortcut(event, shortcut))) {
+      event.preventDefault()
+      openHeaderMenuByKey()
+      return
+    }
     // Keys typed into the cell editor keep their default behaviour, copy included.
-    if (event.target !== event.currentTarget || rows.length === 0) return
+    if (rows.length === 0) return
     if (selectionKey(event)) {
       event.preventDefault()
       return
@@ -276,6 +399,25 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
   const menuTargets = (target: GridSelection) =>
     rowSelection?.rows.has(target.row) ? selectedRows(rowSelection) : [target.row]
 
+  const menuItems = () => {
+    if (!menu) return []
+    if (menu.kind === "columns") return columnListItems({ columns, view, onChange: updateView })
+    if (menu.kind === "header") {
+      return headerMenuItems({ columns, view, onChange: updateView, col: menu.col })
+    }
+    const cell = menu.cell
+    return copyMenuItems({
+      targetCount: menuTargets(cell).length,
+      hasCell: true,
+      selection: rowSelection ? { selected: rowSelection.rows.size, total: rows.length } : null,
+      onCopy: (kind) => copy(kind, menuTargets(cell), cell),
+      onSelectAll: selectEvery,
+      onClearSelection: clearRows,
+    })
+  }
+
+  const editPosition = editing ? (colPositions[editing.col] ?? -1) : -1
+
   return (
     <div
       className="grid"
@@ -283,17 +425,31 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
       tabIndex={0}
       role="grid"
       aria-rowcount={rows.length}
-      aria-colcount={columns.length}
+      aria-colcount={visible.length}
       aria-multiselectable={rowSelection ? true : undefined}
+      aria-keyshortcuts="Shift+F10"
       onKeyDown={onKeyDown}
+      // The context menu key also fires this on the grid itself; its menu is opened on keydown.
+      onContextMenu={(event) => {
+        if (event.target === event.currentTarget) event.preventDefault()
+      }}
     >
       <div className="grid__inner" style={{ width: totalWidth }}>
         <GridHeader
           columns={columns}
+          visible={visible}
           template={template}
           widths={widths}
           onResize={resize}
+          leadWidth={leadWidth}
           gutterLeft={checkWidth}
+          sort={view.sort}
+          onSort={sortColumn}
+          onMove={placeColumn}
+          onHeaderMenu={openHeaderMenu}
+          columnsButtonRef={columnsButtonRef}
+          columnsMenuOpen={menu?.kind === "columns"}
+          onColumnsMenu={toggleColumnsMenu}
           onCheckboxMouseDown={keepFocus}
           selectAll={
             rowSelection
@@ -309,8 +465,10 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
         />
         <div className="grid__body" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
-            const row = rows[item.index]
-            const editCol = editing?.row === item.index ? editing.col : null
+            const index = rowOrder[item.index]
+            const row = rows[index]
+            if (row === undefined) return null
+            const editCol = editing?.row === index && editPosition >= 0 ? editing.col : null
             return (
               <div
                 key={item.key}
@@ -319,10 +477,12 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
               >
                 <GridRow
                   row={row}
-                  index={item.index}
+                  index={index}
+                  position={item.index}
+                  columns={visible}
                   template={template}
-                  selectedCol={selection?.row === item.index ? selection.col : null}
-                  rowSelected={rowSelection ? rowSelection.rows.has(item.index) : null}
+                  selectedCol={selection?.row === index ? selection.col : null}
+                  rowSelected={rowSelection ? rowSelection.rows.has(index) : null}
                   gutterLeft={checkWidth}
                   editable={editable}
                   insertPlaceholder={props.insertPlaceholder}
@@ -336,7 +496,9 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
                   <div
                     className="grid__editor-slot"
                     style={{
-                      left: leadWidth + widths.slice(0, editCol).reduce((s, w) => s + w, 0),
+                      left:
+                        leadWidth +
+                        visible.slice(0, editPosition).reduce((sum, col) => sum + widths[col], 0),
                       width: widths[editCol],
                     }}
                   >
@@ -352,8 +514,8 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
                       }}
                       onCancel={finishEdit}
                       onTab={(backwards) => {
-                        const col = clamp(editCol + (backwards ? -1 : 1), 0, columns.length - 1)
-                        const next = { row: item.index, col }
+                        const at = clamp(editPosition + (backwards ? -1 : 1), 0, visible.length - 1)
+                        const next = { row: index, col: visible[at] }
                         onSelect(next)
                         // Tab stops on a cell that can't be edited inline instead of opening it.
                         if (canEditCell && !canEditCell(next)) finishEdit()
@@ -369,18 +531,16 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
       </div>
       {menu && (
         <GridContextMenu
+          key={menu.kind}
           position={menu.position}
           onClose={closeMenu}
-          items={copyMenuItems({
-            targetCount: menuTargets(menu.cell).length,
-            hasCell: true,
-            selection: rowSelection
-              ? { selected: rowSelection.rows.size, total: rows.length }
-              : null,
-            onCopy: (kind) => copy(kind, menuTargets(menu.cell), menu.cell),
-            onSelectAll: selectEvery,
-            onClearSelection: clearRows,
-          })}
+          label={menu.kind === "cell" ? undefined : "Columns"}
+          className={menu.kind === "cell" ? undefined : "grid-columns-menu"}
+          triggerRef={menu.kind === "columns" ? columnsButtonRef : undefined}
+          // Hiding a column scrolls the grid (and may move the focused cell into view); the
+          // column list stays open for the next choice.
+          closeOnScroll={menu.kind === "cell"}
+          items={menuItems()}
         />
       )}
     </div>

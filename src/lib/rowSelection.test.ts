@@ -81,4 +81,15 @@ describe("row selection", () => {
     expect(copyTargetRows(EMPTY_ROW_SELECTION, 2)).toEqual([2])
     expect(copyTargetRows(EMPTY_ROW_SELECTION, null)).toEqual([])
   })
+
+  it("extends Shift ranges over the rows between on screen when given their order", () => {
+    // Sorted on screen as rows 4, 0, 3, 1, 2.
+    const order = [4, 0, 3, 1, 2]
+    const range = clickRow(selectOnly(0), 1, { toggle: false, extend: true }, order)
+    expect(selectedRows(range)).toEqual([0, 1, 3])
+    expect(range.anchor).toBe(0)
+    expect(selectedRows(extendTo(selectOnly(2), 4, order))).toEqual([0, 1, 2, 3, 4])
+    // A row the order doesn't know falls back to the index range.
+    expect(selectedRows(extendTo(selectOnly(1), 6, order))).toEqual([1, 2, 3, 4, 5, 6])
+  })
 })

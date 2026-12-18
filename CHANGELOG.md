@@ -7,6 +7,38 @@ GitHub Release (see [Releases](CONTRIBUTING.md#releases)).
 
 ## [Unreleased]
 
+### Added
+
+- **Sort, hide and reorder result columns** in every results grid (MySQL, Athena, DynamoDB and
+  the trash). Click a header to sort the loaded rows ascending, then descending, then back to
+  the original order; empty values stay at the bottom and rows you are adding stay last. Drag a
+  header to move the column (Esc cancels). The button at the grid's top left, a right-click on a
+  header or `⇧F10` opens a list to show or hide columns, with Show all and Reset. Order and hidden
+  columns stay while the tab shows the same columns; a new run clears the sort.
+- **Copy and export follow the grid as shown.** Copied cells and rows, and "Visible rows" exports,
+  use the shown columns in their order and the sorted row order. "Full result" and DynamoDB "All
+  matching items" exports keep the shown columns and their order but not the sort, since they
+  read the data again; the export menu says so. DynamoDB keeps attributes that only appear on
+  other pages, after the shown ones.
+- **DynamoDB filter builder.** Filter on non-key attributes with rows of attribute, operator
+  (`=`, `≠`, `<`, `≤`, `>`, `≥`, begins with, contains, between, exists, not exists), type and
+  value, joined with AND. The previous expression, names and values fields are under Advanced,
+  filled in from the builder when you switch.
+- **DynamoDB request preview.** A line under the form shows the request Run sends, such as
+  `pk = "u1" AND begins_with(sk, "2025") · filter: status = "open" · limit 100`, or why it can't
+  be sent yet.
+
+### Changed
+
+- **The DynamoDB key condition reads as one line**: `pk = [value] AND sk [operator] [value]`. The
+  sort key field is always shown and greys out with "no condition"; ascending or descending is a
+  toggle beside it. Scan says it reads every item instead of hiding the key fields.
+- When a filter leaves a DynamoDB page short and there is a next page, the result bar says how
+  many of the items read matched and that more may be on the next page, since DynamoDB applies
+  the limit before the filter.
+- A partition or sort key used as a filter condition in a Query is refused with a pointer to the
+  Key row, before DynamoDB rejects it. Key values with leading or trailing spaces are flagged.
+
 ## [0.5.1] - 2026-11-24
 
 ### Changed

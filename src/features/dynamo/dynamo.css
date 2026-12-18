@@ -321,27 +321,126 @@
   padding: 0 4px;
 }
 
-.dyn-range {
+.dyn-input:disabled {
+  background: var(--bg-sunken);
+  cursor: default;
+}
+
+/* String values keep leading and trailing spaces; the border points them out. */
+.dyn-input[data-warn] {
+  border-color: var(--warn);
+}
+
+/* Key, Filter and Request lines: a fixed label column, then the controls. */
+.dyn-section {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dyn-section__label {
+  flex: none;
+  width: 48px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 24px;
+}
+
+.dyn-section__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.dyn-key {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.dyn-range .dyn-input {
-  width: 120px;
+.dyn-key .dyn-input,
+.dyn-condition .dyn-input {
+  width: 140px;
 }
 
-.dyn-range__and {
+.dyn-key__name {
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.dyn-key__op,
+.dyn-key__and {
   color: var(--text-faint);
   font-size: var(--text-xs);
 }
 
-.dyn-check {
-  display: inline-flex;
+.dyn-filter__head {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px 10px;
+  width: 100%;
+}
+
+.dyn-conditions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+}
+
+.dyn-condition {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.dyn-condition__join {
+  flex: none;
+  width: 28px;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.dyn-section__body .dyn-form__row--expr,
+.dyn-filter__note {
+  width: 100%;
+}
+
+/* Read by screen readers, not shown; the visible cue is the warn border and its title. */
+.dyn-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dyn-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   font-size: var(--text-xs);
+  line-height: 24px;
+  user-select: text;
+}
+
+.dyn-preview[data-invalid] {
+  color: var(--text-faint);
 }
 
 .dyn-compact .ui-segmented {
@@ -417,6 +516,12 @@
 
 .dyn-pager__spacer {
   flex: 1;
+}
+
+/* Results meta: a page the filter thinned out, with more items left to read. */
+.dyn-page-note {
+  min-width: 0;
+  color: var(--warn);
 }
 
 .dyn-confirm {

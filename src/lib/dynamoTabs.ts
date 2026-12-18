@@ -147,8 +147,9 @@ export function selectTable(tab: DynamoTab, table: string): DynamoTab {
     ...createDynamoTab(tab.id, tab.connectionId, table),
     table,
     mode: tab.mode,
-    // Keys, index and expressions belong to the old table; the page size carries over.
-    form: { ...EMPTY_FORM, limit: tab.form.limit },
+    // Keys, index and expressions belong to the old table; the page size and filter mode
+    // carry over.
+    form: { ...EMPTY_FORM, limit: tab.form.limit, filterMode: tab.form.filterMode },
     view: tab.view,
     // Paths mean something else in another table; the view and JSON mode carry over.
     panel: { ...tab.panel, tree: DEFAULT_TREE_EXPANSION, reviewing: false },

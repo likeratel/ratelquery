@@ -10,6 +10,7 @@ use aws_sdk_dynamodb::types::{
     KeyType as SdkKeyType, Projection as SdkProjection, ProjectionType, ScalarAttributeType,
 };
 use futures_util::FutureExt;
+use ratelquery_lib::AppResult;
 use ratelquery_lib::connections::{DynamoAuth, DynamoConnectionConfig};
 use ratelquery_lib::dynamo::{
     self, AttributeUpdate, DynamoClients, DynamoExportFormat, DynamoExportOptions,
@@ -465,11 +466,37 @@ async fn export(
     name: &str,
 ) -> (String, u64) {
     let path = dir.join(name);
-    let options = DynamoExportOptions { format, path: path.to_string_lossy().into_owned() };
+    let options = DynamoExportOptions {
+        format,
+        path: path.to_string_lossy().into_owned(),
+        order: None,
+        exclude: None,
+    };
     let result = dynamo::run_export(handle, request, &options).await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(result.bytes, text.len() as u64);
     (text, result.rows)
+}
+
+/// Exports like a grid that moves and hides columns: `order` first, `exclude` left out.
+async fn export_arranged(
+    handle: &DynamoHandle,
+    request: &DynamoExportRequest,
+    format: DynamoExportFormat,
+    path: &std::path::Path,
+    (order, exclude): (&[&str], &[&str]),
+) -> AppResult<(String, u64)> {
+    let names = |list: &[&str]| Some(list.iter().map(|c| c.to_string()).collect());
+    let options = DynamoExportOptions {
+        format,
+        path: path.to_string_lossy().into_owned(),
+        order: names(order),
+        exclude: names(exclude),
+    };
+    let result = dynamo::run_export(handle, request, &options).await?;
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_eq!(result.bytes, text.len() as u64);
+    Ok((text, result.rows))
 }
 
 async fn check_exports(handle: &DynamoHandle, table: &str) {
@@ -507,6 +534,38 @@ async fn check_exports(handle: &DynamoHandle, table: &str) {
     assert!(lines.contains(&"u1,2024-01,red,,1"), "{csv_text}");
     assert!(lines.contains(&"u2,2099,,\"{\"\"k\"\":\"\"v\"\"}\","), "{csv_text}");
 
+    // The grid shows the first page of u2, which lacks `extra`; it moves `n` first and hides
+    // `cat`. Every page is still exported: `extra` from the second page follows the shown ones.
+    let u2 = DynamoExportRequest::Query(QueryRequest {
+        table: table.to_string(),
+        hash: s("u2"),
+        limit: Some(1),
+        ..query_u1(None)
+    });
+    let shown: (&[&str], &[&str]) = (&["n", "pk", "sk"], &["cat"]);
+    let path = dir.path().join("arranged.csv");
+    let (csv_text, rows) =
+        export_arranged(handle, &u2, DynamoExportFormat::Csv, &path, shown).await.unwrap();
+    assert_eq!(rows, 2);
+    assert_eq!(csv_text, "n,pk,sk,extra\n6,u2,2024-01,\n,u2,2099,\"{\"\"k\"\":\"\"v\"\"}\"\n");
+    let path = dir.path().join("arranged.jsonl");
+    let (jsonl, _) =
+        export_arranged(handle, &u2, DynamoExportFormat::Jsonl, &path, shown).await.unwrap();
+    assert_eq!(
+        jsonl,
+        "{\"n\":{\"N\":\"6\"},\"pk\":{\"S\":\"u2\"},\"sk\":{\"S\":\"2024-01\"}}\n\
+         {\"pk\":{\"S\":\"u2\"},\"sk\":{\"S\":\"2099\"},\"extra\":{\"M\":{\"k\":{\"S\":\"v\"}}}}\n"
+    );
+    let refused = dir.path().join("refused.json");
+    let bad: [(&[&str], &[&str]); 3] = [(&["pk", "pk"], &[]), (&["pk"], &["pk"]), (&[""], &[])];
+    for layout in bad {
+        let err = export_arranged(handle, &u2, DynamoExportFormat::Json, &refused, layout)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), "invalid_input", "{layout:?}");
+    }
+    assert!(!refused.exists());
+
     let empty = DynamoExportRequest::Query(QueryRequest {
         table: table.to_string(),
         hash: s("nobody"),
@@ -526,11 +585,13 @@ async fn check_exports(handle: &DynamoHandle, table: &str) {
     let options = DynamoExportOptions {
         format: DynamoExportFormat::Csv,
         path: path.to_string_lossy().into_owned(),
+        order: None,
+        exclude: None,
     };
     assert_eq!(dynamo::run_export(handle, &failing, &options).await.unwrap_err().kind(), "query");
     assert!(!path.exists());
     // Only the successful exports remain, no temp or spool files.
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 7);
 }
 
 async fn check_metadata(handle: &DynamoHandle, table: &str) {

@@ -178,6 +178,15 @@ export interface ApplyChangesResult {
 
 export type ExportFormat = "csv" | "json" | "sql"
 
+/**
+ * One result column to export: its position in the result and its name, which the backend
+ * checks (names can repeat, as in a join's `id` columns, so the position picks the column).
+ */
+export interface ExportColumn {
+  index: number
+  name: string
+}
+
 export interface ExportOptions {
   format: ExportFormat
   path: string
@@ -185,6 +194,8 @@ export interface ExportOptions {
   includeHeader?: boolean
   /** Schema to run a full export in; defaults to the session database. */
   database?: string
+  /** Columns to write, in this order; every column of the result when absent. */
+  columns?: ExportColumn[]
 }
 
 export interface ExportResult {

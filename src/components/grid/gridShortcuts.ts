@@ -9,3 +9,5 @@ export const COPY_ROW_SHORTCUT = parseShortcut("Mod+Shift+C")
 /** Selects every row while the grid has focus. */
 export const SELECT_ALL_ROWS_SHORTCUT = parseShortcut("Mod+A")
 export const CLEAR_SELECTION_SHORTCUT = parseShortcut("Escape")
+/** Opens the focused column's header menu (sort, hide, column list) from the keyboard. */
+export const COLUMN_MENU_SHORTCUTS = [parseShortcut("Shift+F10"), parseShortcut("ContextMenu")]
