@@ -7,6 +7,23 @@ GitHub Release (see [Releases](CONTRIBUTING.md#releases)).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
+### Added
+
+- **Select several DynamoDB items and copy them.** Tick the checkboxes, click a row and
+  Shift-click another to select the rows between, `⌘`-click to add or remove one, `⌘A` to
+  select all and Esc to clear. The toolbar shows how many items are selected, and the new Copy
+  menu beside Export, a right-click on a row, `⌘C` and `⌘⇧C` copy the selection as shown.
+  "Copy items as JSON" copies whole items, one as an object and several as an array, with numbers
+  kept at full precision.
+
+### Changed
+
+- **Long values in the DynamoDB item tree open in a multi-line field** sized to show the whole
+  value, up to 70% of the window. Drag its corner to resize it. Enter saves, Shift+Enter adds a
+  line and Esc cancels; editing a value with line breaks no longer loses them.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
@@ -145,7 +162,8 @@ GitHub Release (see [Releases](CONTRIBUTING.md#releases)).
 - MySQL results no longer show as read only in reopened tabs, with `ORDER BY a, b DESC`, with
   names in a different letter case or with `db.table` names.
 
-[Unreleased]: https://github.com/likeratel/ratelquery/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/likeratel/ratelquery/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/likeratel/ratelquery/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/likeratel/ratelquery/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/likeratel/ratelquery/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/likeratel/ratelquery/compare/v0.4.0...v0.5.0
