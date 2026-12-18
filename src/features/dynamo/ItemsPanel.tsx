@@ -1,5 +1,8 @@
 import { ChevronLeft, ChevronRight, Pencil, Plus, Trash2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { copyToClipboard } from "../../components/grid/clipboard"
+import { CopyMenu } from "../../components/grid/CopyMenu"
+import type { RowSelectionUpdate } from "../../components/grid/ResultGrid"
 import { SegmentedControl } from "../../components/ui"
 import type { KeySchema, Page } from "../../lib/dynamo"
 import { findLossyAttributes, formatItem } from "../../lib/dynamoJson"
@@ -11,6 +14,16 @@ import {
   type DynamoTab,
   type ItemView,
 } from "../../lib/dynamoTabs"
+import { gridCopyText, type GridCopyKind } from "../../lib/gridCopy"
+import { inScreenOrder, positionsOf } from "../../lib/gridView"
+import {
+  clearSelection,
+  copyTargetRows,
+  EMPTY_ROW_SELECTION,
+  retainRows,
+  selectAll,
+  type RowSelection,
+} from "../../lib/rowSelection"
 import {
   commitCellEdit,
   deleteItem,
@@ -23,7 +36,7 @@ import { DynamoExportMenu, type ItemsExportView } from "./DynamoExportMenu"
 import { DynamoPendingBar } from "./DynamoPendingBar"
 import { editorReturnTarget } from "./editorFocus"
 import { DynamoErrorPanel } from "./errors"
-import { ItemsGrid } from "./ItemsGrid"
+import { copyItemsJson, copyItemsJsonItem, ItemsGrid, type ItemsCopySource } from "./ItemsGrid"
 import { JsonPreview } from "./JsonPreview"
 import { PageMeta } from "./PageMeta"
 
@@ -129,13 +142,21 @@ function Pager({ tab }: { tab: DynamoTab }) {
   )
 }
 
+/** What the toolbar shares with the item grid: row selection, and what it copies and exports. */
+interface GridLink {
+  rowSelection: RowSelection
+  onRowSelectionChange: RowSelectionUpdate
+  onExportViewChange: (view: ItemsExportView | null) => void
+  onCopySourceChange: (source: ItemsCopySource | null) => void
+}
+
 interface BodyProps {
   tab: DynamoTab
   schema: KeySchema | null
-  onExportViewChange: (view: ItemsExportView | null) => void
+  link: GridLink
 }
 
-function Body({ tab, schema, onExportViewChange }: BodyProps) {
+function Body({ tab, schema, link }: BodyProps) {
   if (tab.error) return <DynamoErrorPanel error={tab.error} connectionId={tab.connectionId} />
   if (!tab.page) {
     return (
@@ -148,21 +169,19 @@ function Body({ tab, schema, onExportViewChange }: BodyProps) {
     return <div className="results__empty">No items on this page</div>
   }
   if (tab.view === "json") return <JsonView tab={tab} />
-  return (
-    <TableView tab={tab} page={tab.page} schema={schema} onExportViewChange={onExportViewChange} />
-  )
+  return <TableView tab={tab} page={tab.page} schema={schema} link={link} />
 }
 
 function TableView({
   tab,
   page,
   schema,
-  onExportViewChange,
+  link,
 }: {
   tab: DynamoTab
   page: Page
   schema: KeySchema | null
-  onExportViewChange: (view: ItemsExportView | null) => void
+  link: GridLink
 }) {
   const tabId = tab.id
   // ResultGrid is memoized; stable callbacks keep its rows from re-rendering on every change.
@@ -191,9 +210,29 @@ function TableView({
       onSelect={onSelect}
       onCommit={onCommit}
       onOpenEditor={onOpenEditor}
-      onExportViewChange={onExportViewChange}
+      onExportViewChange={link.onExportViewChange}
+      rowSelection={link.rowSelection}
+      onRowSelectionChange={link.onRowSelectionChange}
+      onCopySourceChange={link.onCopySourceChange}
     />
   )
+}
+
+/**
+ * Checked items of the current page. A new run or page (or another tab) starts with none, and
+ * indexes past the page are dropped.
+ */
+function useItemSelection(tab: DynamoTab) {
+  const key = `${tab.id}:${tab.runId}`
+  const [stored, setStored] = useState({ key, rows: EMPTY_ROW_SELECTION })
+  const current = stored.key === key ? stored.rows : EMPTY_ROW_SELECTION
+  const rows = retainRows(current, tab.page?.items.length ?? 0)
+  if (stored.key !== key || rows !== stored.rows) setStored({ key, rows })
+  const update: RowSelectionUpdate = useCallback(
+    (change) => setStored((previous) => ({ key: previous.key, rows: change(previous.rows) })),
+    [],
+  )
+  return { rows, update }
 }
 
 /** Toolbar, item grid or JSON view, and the pager for the current page. */
@@ -206,6 +245,34 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
   const canEdit = Boolean(item && schema)
   // The grid's attributes and sort, which the export follows; null while it isn't shown.
   const [exportView, setExportView] = useState<ItemsExportView | null>(null)
+  // What the toolbar's Copy menu copies from; null while the grid isn't shown.
+  const [copySource, setCopySource] = useState<ItemsCopySource | null>(null)
+  const rowSelection = useItemSelection(tab)
+  const { rows: checked, update: updateRows } = rowSelection
+  const link: GridLink = {
+    rowSelection: checked,
+    onRowSelectionChange: updateRows,
+    onExportViewChange: setExportView,
+    onCopySourceChange: setCopySource,
+  }
+  const page = tab.page
+  const selectedCount = checked.rows.size
+  // Checked items first, else the focused one; in screen order, as the grid sorts them.
+  const targets = copyTargetRows(checked, tab.selected)
+  const orderedTargets = copySource?.layout
+    ? inScreenOrder(targets, positionsOf(copySource.layout.rowOrder, copySource.rows.length))
+    : targets
+  const copy = (kind: GridCopyKind) => {
+    if (!copySource) return
+    const text = gridCopyText(kind, {
+      rows: copySource.rows,
+      columnNames: copySource.columnNames,
+      targetRows: orderedTargets,
+      cell: tab.selected !== null ? { row: tab.selected, col: copySource.col } : null,
+      columns: copySource.layout?.columns,
+    })
+    if (text !== null) copyToClipboard(text)
+  }
 
   useEffect(() => {
     const active = document.activeElement
@@ -219,6 +286,11 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
       <div className="result-toolbar">
         {tab.page && <PageMeta page={tab.page} runKey={`${tab.id}:${tab.runId}`} />}
         <span className="result-toolbar__spacer" />
+        {selectedCount > 0 && (
+          <span className="result-toolbar__selection" aria-live="polite">
+            {selectedCount.toLocaleString()} {selectedCount === 1 ? "item" : "items"} selected
+          </span>
+        )}
         <div className="dyn-compact">
           <SegmentedControl<ItemView>
             label="Result view"
@@ -254,6 +326,21 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
             Edit item
           </button>
         </div>
+        {copySource && page && (
+          <CopyMenu
+            targetCount={orderedTargets.length}
+            hasCell={tab.selected !== null}
+            selection={{ selected: selectedCount, total: page.items.length }}
+            onCopy={copy}
+            onSelectAll={() => updateRows(() => selectAll(page.items.length))}
+            onClearSelection={() => updateRows(() => clearSelection())}
+            extraItems={[
+              copyItemsJsonItem(orderedTargets.length, () =>
+                copyItemsJson(page, orderedTargets, tab.edits, schema),
+              ),
+            ]}
+          />
+        )}
         <DynamoExportMenu
           connectionId={tab.connectionId}
           table={tab.table}
@@ -261,7 +348,7 @@ export function ItemsPanel({ tab, schema }: { tab: DynamoTab; schema: KeySchema 
           view={exportView}
         />
       </div>
-      <Body tab={tab} schema={schema} onExportViewChange={setExportView} />
+      <Body tab={tab} schema={schema} link={link} />
       <DynamoPendingBar tab={tab} schema={schema} />
       <Pager tab={tab} />
     </section>

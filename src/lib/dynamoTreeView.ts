@@ -210,3 +210,33 @@ export function treeFieldKey(
   if (matchesShortcut(event, TREE_EDIT_SHORTCUTS.cancel, mac)) return "cancel"
   return null
 }
+
+/** Share of the window a value's field may take before it scrolls instead of growing. */
+export const FIELD_MAX_VIEWPORT_SHARE = 0.7
+/** Height of a one-line field, which it never shrinks below. */
+export const FIELD_MIN_HEIGHT = 20
+
+/** Height that shows a field's whole text (`contentHeight`), capped to most of the window. */
+export function autoFieldHeight(contentHeight: number, viewportHeight: number): number {
+  const cap = Math.max(FIELD_MIN_HEIGHT, Math.floor(viewportHeight * FIELD_MAX_VIEWPORT_SHARE))
+  return Math.min(Math.max(Math.ceil(contentHeight), FIELD_MIN_HEIGHT), cap)
+}
+
+const ENTER_CODES = new Set(["Enter", "NumpadEnter"])
+
+/**
+ * Whether a field's keydown is WebKit's late Enter that ends a composition (isComposing false,
+ * keyCode 229, sent after compositionend). It belongs to the IME, but a multi-line field would
+ * still take it as a new line, so the field drops that default without committing.
+ */
+export function endsCompositionWithEnter(event: TreeKeyEvent): boolean {
+  return (
+    !event.isComposing &&
+    event.keyCode === 229 &&
+    ENTER_CODES.has(event.code) &&
+    !event.shiftKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey
+  )
+}

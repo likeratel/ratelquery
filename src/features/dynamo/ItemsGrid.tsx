@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { ResultGrid, type GridLayout, type GridSelection } from "../../components/grid/ResultGrid"
+import { copyToClipboard } from "../../components/grid/clipboard"
+import {
+  ResultGrid,
+  type GridLayout,
+  type GridSelection,
+  type RowSelectionUpdate,
+} from "../../components/grid/ResultGrid"
+import type { MenuItem } from "../../components/ui/Menu"
+import { itemsJsonLabel, itemsJsonText, shownItems } from "../../lib/dynamoCopy"
 import type { KeySchema, Page } from "../../lib/dynamo"
 import {
   changesUnder,
@@ -12,6 +20,7 @@ import { columnInfos, itemCells, itemColumns } from "../../lib/dynamoView"
 import { exportViewOf, itemExportLayout } from "../../lib/exportScopes"
 import type { DisplayRow } from "../../lib/gridEdits"
 import type { Cell } from "../../lib/mysql"
+import type { RowSelection } from "../../lib/rowSelection"
 import type { ItemsExportView } from "./DynamoExportMenu"
 
 const MISSING: Cell = { t: "str", v: "" }
@@ -41,6 +50,42 @@ interface ItemsGridProps {
   onOpenEditor: (index: number) => void
   /** Reports the attributes and sort on screen for the export; null once the grid is gone. */
   onExportViewChange?: (view: ItemsExportView | null) => void
+  /** Checked items, by page index; the focused one (`selected`) is what the side panel shows. */
+  rowSelection: RowSelection
+  onRowSelectionChange: RowSelectionUpdate
+  /** Reports what the toolbar's Copy menu copies from; null once the grid is gone. */
+  onCopySourceChange?: (source: ItemsCopySource | null) => void
+}
+
+/** What the grid shows, for copying from outside it (the toolbar). */
+export interface ItemsCopySource {
+  rows: readonly DisplayRow[]
+  columnNames: readonly string[]
+  layout: GridLayout | null
+  /** Column of the focused cell, by original index. */
+  col: number
+}
+
+/** The "Copy items as JSON" menu item for `indexes` (page indexes, in screen order). */
+export function copyItemsJsonItem(count: number, copy: () => void): MenuItem {
+  return {
+    id: "copy-items-json",
+    label: itemsJsonLabel(count),
+    disabled: count === 0,
+    title: "Whole items as plain JSON, every attribute included",
+    onSelect: copy,
+  }
+}
+
+/** Copies the items at `indexes` as the grid shows them, as plain JSON. */
+export function copyItemsJson(
+  page: Page,
+  indexes: readonly number[],
+  edits: DynamoEdits,
+  schema: KeySchema | null,
+): void {
+  const items = shownItems(page.items, indexes, edits, schema)
+  if (items.length > 0) copyToClipboard(itemsJsonText(items))
 }
 
 /**
@@ -49,7 +94,7 @@ interface ItemsGridProps {
  */
 export function ItemsGrid(props: ItemsGridProps) {
   const { page, schema, selected, gridKey, runKey, edits, editable } = props
-  const { onSelect, onCommit, onOpenEditor, onExportViewChange } = props
+  const { onSelect, onCommit, onOpenEditor, onExportViewChange, onCopySourceChange } = props
   const [col, setCol] = useState(0)
   const columns = useMemo(() => itemColumns(page.items, schema), [page.items, schema])
   const infos = useMemo(() => columnInfos(columns), [columns])
@@ -101,6 +146,17 @@ export function ItemsGrid(props: ItemsGridProps) {
     onExportViewChange({ ...exportViewOf(layout), layout: itemExportLayout(names, layout) })
   }, [layout, columns, onExportViewChange])
   useEffect(() => () => onExportViewChange?.(null), [onExportViewChange])
+  useEffect(() => {
+    const columnNames = columns.map((column) => column.name)
+    onCopySourceChange?.({ rows, columnNames, layout, col: selection?.col ?? 0 })
+  }, [rows, columns, layout, selection, onCopySourceChange])
+  useEffect(() => () => onCopySourceChange?.(null), [onCopySourceChange])
+  const rowMenuItems = useCallback(
+    (targets: readonly number[]) => [
+      copyItemsJsonItem(targets.length, () => copyItemsJson(page, targets, edits, schema)),
+    ],
+    [page, edits, schema],
+  )
   const commit = useCallback(
     (row: DisplayRow, col: number, text: string) =>
       row.ref.kind === "existing"
@@ -126,6 +182,9 @@ export function ItemsGrid(props: ItemsGridProps) {
       onEditUnavailable={openEditor}
       editorHint={EDITOR_HINT}
       insertPlaceholder={EMPTY_PLACEHOLDER}
+      rowSelection={props.rowSelection}
+      onRowSelectionChange={props.onRowSelectionChange}
+      rowMenuItems={rowMenuItems}
     />
   )
 }

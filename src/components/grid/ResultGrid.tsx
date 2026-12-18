@@ -45,6 +45,7 @@ import { copyMenuItems } from "./copyMenuItems"
 import { GRID_CONTEXT_MENU_CLASS, GridContextMenu } from "./GridContextMenu"
 import { GridHeader } from "./GridHeader"
 import { GridRow, type GridSelection } from "./GridRow"
+import type { MenuItem } from "../ui/Menu"
 import {
   CLEAR_SELECTION_SHORTCUT,
   COLUMN_MENU_SHORTCUTS,
@@ -103,6 +104,11 @@ export interface ResultGridProps {
   resultKey?: string
   /** Reports the columns and row order on screen whenever they change. */
   onLayoutChange?: (layout: GridLayout) => void
+  /**
+   * More items for a row's context menu, after the copy items. `rows` are the rows it acts on
+   * (the selection, or the right-clicked row), in screen order.
+   */
+  rowMenuItems?: (rows: readonly number[]) => MenuItem[]
   /**
    * Selected rows. With both this and `onRowSelectionChange` the grid shows row checkboxes and
    * selects rows on click (Mod toggles, Shift extends), Mod+A and Esc.
@@ -406,6 +412,7 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
       return headerMenuItems({ columns, view, onChange: updateView, col: menu.col })
     }
     const cell = menu.cell
+    const targets = inScreenOrder(menuTargets(cell), rowPositions)
     return copyMenuItems({
       targetCount: menuTargets(cell).length,
       hasCell: true,
@@ -413,6 +420,7 @@ export const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
       onCopy: (kind) => copy(kind, menuTargets(cell), cell),
       onSelectAll: selectEvery,
       onClearSelection: clearRows,
+      extraItems: props.rowMenuItems?.(targets),
     })
   }
 

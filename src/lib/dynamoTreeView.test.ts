@@ -5,8 +5,12 @@ import type { PendingAttribute, PendingItemEdit } from "./dynamoEdits"
 import { pathKey } from "./dynamoPath"
 import { MAX_TREE_DEPTH, treeNode, type TreeValue } from "./dynamoTree"
 import {
+  autoFieldHeight,
   canEdit,
+  endsCompositionWithEnter,
   editText,
+  FIELD_MAX_VIEWPORT_SHARE,
+  FIELD_MIN_HEIGHT,
   isChanged,
   isConflict,
   loadedJson,
@@ -314,5 +318,43 @@ describe("treeFieldKey", () => {
   it("ignores typing", () => {
     expect(treeFieldKey(press("KeyA"), true)).toBeNull()
     expect(treeFieldKey(press("KeyA", { shift: true }), true)).toBeNull()
+  })
+})
+
+describe("autoFieldHeight", () => {
+  it("fits the whole text when it fits in most of the window", () => {
+    expect(autoFieldHeight(180.4, 1000)).toBe(181)
+  })
+
+  it("never goes below one line", () => {
+    expect(autoFieldHeight(0, 1000)).toBe(FIELD_MIN_HEIGHT)
+  })
+
+  it("stops at the window share and leaves the rest to scrolling", () => {
+    expect(autoFieldHeight(5000, 1000)).toBe(Math.floor(1000 * FIELD_MAX_VIEWPORT_SHARE))
+  })
+
+  it("keeps one line in a tiny window", () => {
+    expect(autoFieldHeight(300, 10)).toBe(FIELD_MIN_HEIGHT)
+  })
+})
+
+describe("multi-line value field keys", () => {
+  it("leaves Shift+Enter to the field as a new line", () => {
+    expect(treeFieldKey(press("Enter", { shift: true }), true)).toBeNull()
+    expect(treeFieldKey(press("Enter", { shift: true }), false)).toBeNull()
+  })
+
+  it("drops the new line of WebKit's Enter that ends a composition", () => {
+    expect(endsCompositionWithEnter(press("Enter", { webkitEnd: true }))).toBe(true)
+    expect(endsCompositionWithEnter(press("NumpadEnter", { webkitEnd: true }))).toBe(true)
+  })
+
+  it("keeps other keys and real line breaks", () => {
+    expect(endsCompositionWithEnter({ ...press("Enter"), keyCode: 13 })).toBe(false)
+    expect(endsCompositionWithEnter(press("Enter", { composing: true }))).toBe(false)
+    expect(endsCompositionWithEnter(press("Enter", { webkitEnd: true, shift: true }))).toBe(false)
+    expect(endsCompositionWithEnter(press("Enter", { webkitEnd: true, meta: true }))).toBe(false)
+    expect(endsCompositionWithEnter(press("Escape", { webkitEnd: true }))).toBe(false)
   })
 })

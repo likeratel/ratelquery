@@ -18,6 +18,8 @@ export interface CopyMenuOptions {
   onCopy: (kind: GridCopyKind) => void
   onSelectAll: () => void
   onClearSelection: () => void
+  /** More copy items after the built-in ones, such as DynamoDB's whole items as JSON. */
+  extraItems?: readonly MenuItem[]
 }
 
 /** Items of the grid's copy menus (the toolbar dropdown and the context menu). */
@@ -49,9 +51,13 @@ export function copyMenuItems(options: CopyMenuOptions): MenuItem[] {
       onSelect: () => onCopy("cell"),
     },
   ]
-  if (!selection) return copyItems
+  const extra = (options.extraItems ?? []).map((item, index) =>
+    index === 0 ? { ...item, separatorBefore: true } : item,
+  )
+  if (!selection) return [...copyItems, ...extra]
   return [
     ...copyItems,
+    ...extra,
     {
       id: "select-all",
       label: "Select all",

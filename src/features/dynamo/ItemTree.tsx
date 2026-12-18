@@ -51,6 +51,7 @@ import {
   numberSource,
   rowNode,
   shownLength,
+  endsCompositionWithEnter,
   startsTreeEdit,
   treeFieldKey,
   type Place,
@@ -63,6 +64,7 @@ import { commitTreeEdit } from "./actions"
 import { FindBar } from "./FindBar"
 import { requestFind } from "./findStore"
 import { DYNAMO_SHORTCUTS } from "./shortcuts"
+import { TreeValueField } from "./TreeValueField"
 import { useTreeFind, type TreeFind } from "./useTreeFind"
 
 /** Shared by every row of one tree. */
@@ -181,22 +183,22 @@ function LeafValue({ ctx, place, value, node, editable, label, marks }: LeafProp
   if (draft !== null) {
     return (
       <span className="dyn-tree__edit">
-        <input
-          className="dyn-tree__input mono"
-          aria-label={`Edit ${label}`}
-          aria-invalid={error !== null}
+        <TreeValueField
+          label={label}
           value={draft}
-          autoFocus
-          spellCheck={false}
-          onChange={(event) => {
-            setDraft(event.target.value)
+          invalid={error !== null}
+          onChange={(text) => {
+            setDraft(text)
             setError(null)
           }}
           onKeyDown={(event) => {
             // Enter that confirms a Hangul syllable (or kana) and Esc that drops a composition
             // belong to the IME; neither commits nor closes the field mid-word.
             const key = treeFieldKey(event.nativeEvent)
-            if (key === "composing") return
+            if (key === "composing") {
+              if (endsCompositionWithEnter(event.nativeEvent)) event.preventDefault()
+              return
+            }
             if (key === "commit") {
               event.preventDefault()
               commit(draft)

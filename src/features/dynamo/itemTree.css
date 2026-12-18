@@ -307,9 +307,16 @@
 }
 
 .dyn-tree__input {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
-  height: 20px;
-  padding: 0 4px;
+  min-height: 20px;
+  padding: 1px 4px;
+  overflow-y: auto;
+  resize: vertical;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border: 1px solid var(--accent-ring);
   border-radius: var(--radius-sm);
   background: var(--surface);
